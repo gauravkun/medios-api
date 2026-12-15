@@ -4,7 +4,6 @@ __pycache__/
 .env
 .models/
 .pytest_cache/
-.env.example
 .mypy_cache/
 .ruff_cache/
 .coverage
