@@ -10,8 +10,10 @@
 - Every write emits an audit_events record (no clinical content in the audit detail).
 Future engines/endpoints receive a ClinicalRepo, never the raw `db`.
 """
+
 from __future__ import annotations
 import uuid
+from typing import Any
 from datetime import datetime, timezone
 from typing import Optional
 from . import schema, integrity, phi_guard
@@ -26,7 +28,7 @@ def _iso() -> str:
 
 
 class ClinicalRepo:
-    def __init__(self, db, user: dict, is_admin: bool = False):
+    def __init__(self, db: Any, user: dict, is_admin: bool = False) -> None:
         if not user or not user.get("user_id"):
             raise AccessDenied("authentication required")
         self.db, self.user, self.is_admin = db, user, is_admin
@@ -49,17 +51,24 @@ class ClinicalRepo:
         return q
 
     async def _audit(self, action: str, coll: str, entity_id: Optional[str], detail: Optional[dict] = None) -> None:
-        await self.db[schema.AUDIT_EVENTS].insert_one({
-            "id": str(uuid.uuid4()), "actor_id": self.uid, "action": action,
-            "entity_type": coll, "entity_id": entity_id, "detail": detail, "created_at": _iso()})
+        await self.db[schema.AUDIT_EVENTS].insert_one(
+            {
+                "id": str(uuid.uuid4()),
+                "actor_id": self.uid,
+                "action": action,
+                "entity_type": coll,
+                "entity_id": entity_id,
+                "detail": detail,
+                "created_at": _iso(),
+            }
+        )
 
     async def audit(self, action: str, coll: str, entity_id: Optional[str], detail: Optional[dict] = None) -> None:
         """Explicit domain audit event. Detail holds identifiers/states only — never clinical text."""
         await self._audit(action, coll, entity_id, detail)
 
     async def require_encounter(self, encounter_id: str) -> dict:
-        enc = await self.db[schema.CLINICAL_ENCOUNTERS].find_one(
-            {"id": encounter_id, "owner_id": self.uid}, {"_id": 0})
+        enc = await self.db[schema.CLINICAL_ENCOUNTERS].find_one({"id": encounter_id, "owner_id": self.uid}, {"_id": 0})
         if not enc:
             raise AccessDenied("encounter not found")  # same answer for missing / not yours
         return enc
@@ -80,8 +89,9 @@ class ClinicalRepo:
         await self._audit("create", coll, doc["id"])
         return doc
 
-    async def find(self, coll: str, query: Optional[dict] = None, limit: int = 200,
-                   sort: Optional[list] = None, skip: int = 0) -> list:
+    async def find(
+        self, coll: str, query: Optional[dict] = None, limit: int = 200, sort: Optional[list] = None, skip: int = 0
+    ) -> list:
         self._check_collection(coll, write=False)
         cur = self.db[coll].find(self._scope(coll, query), {"_id": 0})
         if sort:

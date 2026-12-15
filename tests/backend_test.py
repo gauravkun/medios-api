@@ -1,10 +1,7 @@
 """MediOS backend integration tests (pytest)."""
+
 import os
 import io
-import time
-import base64
-import struct
-import zlib
 import pytest
 import requests
 
@@ -74,8 +71,12 @@ def test_complaints_search_and_department(s):
 
 
 def test_custom_complaint(s):
-    r = s.post(f"{BASE_URL}/api/complaints/custom", headers=JSON,
-               json={"display_name": "TEST_custom_complaint", "department": "General Medicine"}, timeout=30)
+    r = s.post(
+        f"{BASE_URL}/api/complaints/custom",
+        headers=JSON,
+        json={"display_name": "TEST_custom_complaint", "department": "General Medicine"},
+        timeout=30,
+    )
     assert r.status_code == 200
     body = r.json()
     assert body["display_name"] == "TEST_custom_complaint"
@@ -98,7 +99,13 @@ def test_patient_search(s):
 
 @pytest.fixture(scope="session")
 def created_patient(s):
-    payload = {"first_name": "TEST_John", "last_name": "TestPatient", "age": 40, "sex": "Male", "phone": "+919999999999"}
+    payload = {
+        "first_name": "TEST_John",
+        "last_name": "TestPatient",
+        "age": 40,
+        "sex": "Male",
+        "phone": "+919999999999",
+    }
     r = s.post(f"{BASE_URL}/api/patients", headers=JSON, json=payload, timeout=30)
     assert r.status_code == 200
     p = r.json()
@@ -116,8 +123,12 @@ def test_get_patient_detail(s, created_patient):
 
 
 def test_patch_patient(s, created_patient):
-    r = s.patch(f"{BASE_URL}/api/patients/{created_patient['id']}", headers=JSON,
-                json={"first_name": "TEST_John", "phone": "+911111111111"}, timeout=30)
+    r = s.patch(
+        f"{BASE_URL}/api/patients/{created_patient['id']}",
+        headers=JSON,
+        json={"first_name": "TEST_John", "phone": "+911111111111"},
+        timeout=30,
+    )
     assert r.status_code == 200
     assert r.json()["phone"] == "+911111111111"
 
@@ -134,8 +145,12 @@ def rahul_id(s):
 
 @pytest.fixture(scope="session")
 def encounter(s, rahul_id):
-    r = s.post(f"{BASE_URL}/api/encounters", headers=JSON,
-               json={"patient_id": rahul_id, "department": "General Medicine", "encounter_type": "OPD"}, timeout=30)
+    r = s.post(
+        f"{BASE_URL}/api/encounters",
+        headers=JSON,
+        json={"patient_id": rahul_id, "department": "General Medicine", "encounter_type": "OPD"},
+        timeout=30,
+    )
     assert r.status_code == 200
     return r.json()
 
@@ -165,8 +180,12 @@ def test_patch_encounter_autosave(s, encounter):
 
 # ---------------- Documents ----------------
 def test_generate_chief_complaints_deterministic(s, encounter):
-    r = s.post(f"{BASE_URL}/api/documents/generate", headers=JSON,
-               json={"encounter_id": encounter["id"], "doc_type": "chief_complaints"}, timeout=60)
+    r = s.post(
+        f"{BASE_URL}/api/documents/generate",
+        headers=JSON,
+        json={"encounter_id": encounter["id"], "doc_type": "chief_complaints"},
+        timeout=60,
+    )
     assert r.status_code == 200
     d = r.json()
     assert d["type"] == "chief_complaints"
@@ -176,8 +195,12 @@ def test_generate_chief_complaints_deterministic(s, encounter):
 
 @pytest.fixture(scope="session")
 def hopi_doc(s, encounter):
-    r = s.post(f"{BASE_URL}/api/documents/generate", headers=JSON,
-               json={"encounter_id": encounter["id"], "doc_type": "hopi"}, timeout=120)
+    r = s.post(
+        f"{BASE_URL}/api/documents/generate",
+        headers=JSON,
+        json={"encounter_id": encounter["id"], "doc_type": "hopi"},
+        timeout=120,
+    )
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -215,8 +238,12 @@ def test_get_document(s, hopi_doc):
 
 
 def test_edit_document(s, hopi_doc):
-    r = s.patch(f"{BASE_URL}/api/documents/{hopi_doc['id']}", headers=JSON,
-                json={"content": hopi_doc["content"] + "\n\nAddendum: TEST edit."}, timeout=30)
+    r = s.patch(
+        f"{BASE_URL}/api/documents/{hopi_doc['id']}",
+        headers=JSON,
+        json={"content": hopi_doc["content"] + "\n\nAddendum: TEST edit."},
+        timeout=30,
+    )
     assert r.status_code == 200
     d = r.json()
     assert "TEST edit" in d["content"]
@@ -234,7 +261,8 @@ def test_document_pdf(s, hopi_doc):
 def _make_png(width=400, height=200, text_hint=True):
     """Create a minimal valid PNG with drawn text-like pattern (not blank)."""
     try:
-        from PIL import Image, ImageDraw, ImageFont
+        from PIL import Image, ImageDraw
+
         img = Image.new("RGB", (width, height), "white")
         draw = ImageDraw.Draw(img)
         draw.text((20, 30), "Rx", fill="black")
@@ -267,8 +295,9 @@ def test_upload_ok(uploaded_image):
 
 
 def test_ocr_extract(s, uploaded_image):
-    r = s.post(f"{BASE_URL}/api/medications/extract", headers=JSON,
-               json={"attachment_id": uploaded_image["id"]}, timeout=120)
+    r = s.post(
+        f"{BASE_URL}/api/medications/extract", headers=JSON, json={"attachment_id": uploaded_image["id"]}, timeout=120
+    )
     assert r.status_code == 200, r.text
     body = r.json()
     assert "medications" in body
@@ -281,7 +310,7 @@ def test_ocr_extract(s, uploaded_image):
 @pytest.fixture(scope="session")
 def uploaded_pdf(s):
     # Minimal PDF bytes
-    pdf = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+    pdf = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
     files = {"file": ("test.pdf", pdf, "application/pdf")}
     r = s.post(f"{BASE_URL}/api/upload", headers=AUTH, files=files, timeout=30)
     assert r.status_code == 200
@@ -289,16 +318,24 @@ def uploaded_pdf(s):
 
 
 def test_ocr_pdf_rejected_400(s, uploaded_pdf):
-    r = s.post(f"{BASE_URL}/api/medications/extract", headers=JSON,
-               json={"attachment_id": uploaded_pdf["id"]}, timeout=30)
+    r = s.post(
+        f"{BASE_URL}/api/medications/extract", headers=JSON, json={"attachment_id": uploaded_pdf["id"]}, timeout=30
+    )
     assert r.status_code == 400
 
 
 def test_medications_confirm(s, rahul_id):
     payload = {
         "patient_id": rahul_id,
-        "medications": [{"generic_name": "TEST_Paracetamol", "strength": "500mg",
-                         "frequency": "TID", "duration": "5d", "source": "AI_OCR"}]
+        "medications": [
+            {
+                "generic_name": "TEST_Paracetamol",
+                "strength": "500mg",
+                "frequency": "TID",
+                "duration": "5d",
+                "source": "AI_OCR",
+            }
+        ],
     }
     r = s.post(f"{BASE_URL}/api/medications/confirm", headers=JSON, json=payload, timeout=30)
     assert r.status_code == 200
@@ -312,7 +349,7 @@ def test_usage(s):
     assert r.status_code == 200
     b = r.json()
     assert "usage" in b and "ai_limit" in b
-    assert b["ai_limit"] >= 10 ** 8  # PRO plan
+    assert b["ai_limit"] >= 10**8  # PRO plan
 
 
 def test_subscription(s):

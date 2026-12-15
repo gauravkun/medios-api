@@ -5,3 +5,9 @@ __pycache__/
 .models/
 .pytest_cache/
 .env.example
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.code-review-graph/
+.claude/settings.json.bak

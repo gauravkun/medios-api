@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(uv run ruff:*)",
+      "Bash(uv run mypy:*)",
+      "Bash(uv run pytest:*)",
+      "Bash(uv run bandit:*)",
+      "Bash(uv run pip-audit:*)",
+      "Bash(./tasks.ps1:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Bash(git push:*)",
+      "Bash(git reset --hard:*)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -Command \"$j=[Console]::In.ReadToEnd()|ConvertFrom-Json; $f=$j.tool_input.file_path; if ($f -like '*.py') { uv run ruff check --quiet $f }; exit 0\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v uvx >/dev/null 2>&1; then uvx code-review-graph hook-update; elif command -v code-review-graph >/dev/null 2>&1; then code-review-graph hook-update; fi; cat >/dev/null || true",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat >/dev/null || true; if command -v uvx >/dev/null 2>&1; then if git rev-parse --git-dir >/dev/null 2>&1; then uvx code-review-graph status --repo \"$(git rev-parse --show-toplevel 2>/dev/null)\" || true; else echo 'Not a git repo, skipping'; fi; elif command -v code-review-graph >/dev/null 2>&1; then if git rev-parse --git-dir >/dev/null 2>&1; then code-review-graph status --repo \"$(git rev-parse --show-toplevel 2>/dev/null)\" || true; else echo 'Not a git repo, skipping'; fi; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

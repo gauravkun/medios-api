@@ -5,8 +5,9 @@ MongoDB enforces no foreign keys, so every write through ClinicalRepo calls
 document exists and — for patient data — belongs to the same owner. `scan_orphans`
 is an audit tool that reports dangling references already in the database.
 """
+
 from __future__ import annotations
-from typing import List
+from typing import Any, List
 from . import schema
 
 
@@ -14,7 +15,7 @@ class IntegrityError(ValueError):
     pass
 
 
-async def validate_references(db, collection: str, doc: dict) -> None:
+async def validate_references(db: Any, collection: str, doc: dict) -> None:
     for field, target, required, owner_match in schema.REFERENCES.get(collection, []):
         ref = doc.get(field)
         if ref in (None, ""):
@@ -29,7 +30,7 @@ async def validate_references(db, collection: str, doc: dict) -> None:
             raise IntegrityError(f"{collection}.{field} references unknown {target} '{ref}'")
 
 
-async def scan_orphans(db) -> List[dict]:
+async def scan_orphans(db: Any) -> List[dict]:
     orphans = []
     for coll, refs in schema.REFERENCES.items():
         for field, target, _req, _own in refs:

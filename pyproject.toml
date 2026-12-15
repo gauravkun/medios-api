@@ -22,7 +22,66 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest", "pytest-xdist"]
+dev = [
+    "pytest",
+    "pytest-xdist",
+    "pytest-cov",
+    "ruff",
+    "mypy",
+    "bandit",
+    "pip-audit",
+    "pre-commit",
+]
 
 [tool.uv]
 package = false
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = [".models", ".venv"]
+
+[tool.ruff.lint]
+# E/F/W core, I imports, B bugbear, UP modernisation, S flake8-bandit security, ASYNC blocking calls in async code
+select = ["E", "F", "W", "I", "B", "UP", "S", "ASYNC"]
+ignore = [
+    "E501",  # line length is enforced by the formatter, not the linter
+    "B008",  # FastAPI idiom: Depends()/Query() in defaults
+    # --- legacy style baseline (ADR-003): ~500 cosmetic findings in existing code; new code should follow them ---
+    "UP006", "UP045", "UP035", "UP017", "UP031", "I001", "E741", "E702", "E401", "B007", "B905", "F541",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108", "S113", "S311"]  # asserts, fixture secrets, test-only requests
+# Legacy security/correctness findings, frozen (ADR-003). Remove an entry when the file is cleaned.
+"server.py" = ["B904", "S110", "S105"]  # S105 = DEMO_TOKEN seed value; gate seeding in prod (MEMORY gap 7)
+"clinical/encounter_api.py" = ["B904"]
+"clinical/knowledge_api.py" = ["B904"]
+"clinical/guideline_api.py" = ["B904"]
+"clinical/knowledge_ingest.py" = ["B904", "B023", "S110", "S112"]
+"clinical/knowledge_seed.py" = ["S110"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["clinical", "server.py"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = false  # baseline mode, see DECISIONS.md ADR-003
+
+[[tool.mypy.overrides]]
+module = ["clinical.access", "clinical.phi_guard", "clinical.integrity"]
+disallow_untyped_defs = true
+check_untyped_defs = true
+
+# Legacy modules: errors frozen (ADR-003). Remove a module from this list as it is cleaned; do not add new ones.
+[[tool.mypy.overrides]]
+module = ["server", "clinical.pulse_bp", "clinical.encounter_api", "clinical.knowledge_seed", "clinical.migrations",
+          "clinical.knowledge_ingest", "clinical.knowledge_api", "clinical.guideline_api", "clinical.schema",
+          "clinical.knowledge_models", "clinical.guideline_logic"]
+ignore_errors = true
+
+[tool.bandit]
+exclude_dirs = [".venv", "tests", ".models"]
+
+[tool.ruff.format]
+# Formatting is enforced on changed files only (pre-commit / CI diff check); 37 legacy files are not yet formatted.

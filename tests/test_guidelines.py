@@ -1,10 +1,10 @@
 """Guideline logic (ICMR chief + hospital overlay) tests. Synthetic data; AI not called (diff sets inserted directly).
 Run: cd medios-api && python -m pytest tests/test_guidelines.py -q -n 0
 """
+
 import os
 import uuid
 
-import pytest
 import requests
 from pymongo import MongoClient
 
@@ -12,8 +12,8 @@ from clinical import guideline_logic as GL
 
 BASE = "http://localhost:8001/api/clinical"
 DEMO = {"Authorization": "Bearer medios-demo-session-token-2026"}
-R1 = {"Authorization": "Bearer medios-test-reviewer1-token"}   # admin of the demo hospital
-R2 = {"Authorization": "Bearer medios-test-reviewer2-token"}   # not in any hospital
+R1 = {"Authorization": "Bearer medios-test-reviewer1-token"}  # admin of the demo hospital
+R2 = {"Authorization": "Bearer medios-test-reviewer2-token"}  # not in any hospital
 db = MongoClient(os.environ.get("MONGO_URL", "mongodb://localhost:27017"))[os.environ.get("DB_NAME", "test_database")]
 
 
@@ -28,10 +28,29 @@ def test_quote_verification_rejects_fabrication():
 def test_apply_overlays_only_accepted_and_keeps_icmr():
     chief = {f: [] for f in GL.FIELDS}
     chief["first_line"] = [{"text": "Drug A", "page": 37, "quote": "q"}]
-    out = GL.apply(chief, [{"field": "first_line", "type": "replace", "icmr_index": 0, "icmr_text": "Drug A",
-                            "hospital_text": "Drug B", "page": 12, "quote": "hq"},
-                           {"field": "duration", "type": "add", "icmr_index": None, "hospital_text": "5 days", "page": 13, "quote": "hq2"}],
-                   {"id": "doc1"})
+    out = GL.apply(
+        chief,
+        [
+            {
+                "field": "first_line",
+                "type": "replace",
+                "icmr_index": 0,
+                "icmr_text": "Drug A",
+                "hospital_text": "Drug B",
+                "page": 12,
+                "quote": "hq",
+            },
+            {
+                "field": "duration",
+                "type": "add",
+                "icmr_index": None,
+                "hospital_text": "5 days",
+                "page": 13,
+                "quote": "hq2",
+            },
+        ],
+        {"id": "doc1"},
+    )
     assert out["first_line"][0]["text"] == "Drug B" and out["first_line"][0]["origin"] == "hospital"
     assert out["first_line"][0]["replaces_icmr"] == "Drug A"
     assert out["duration"][0]["origin"] == "hospital"
@@ -63,35 +82,110 @@ def test_hospital_docs_scoped_to_hospital():
     lst = requests.get(f"{BASE}/knowledge/documents", headers=R2, timeout=30).json()["items"]
     assert all(x["id"] != did for x in lst)
     files = {"file": ("x.txt", b"synthetic hospital guideline text for testing only")}
-    assert requests.post(f"{BASE}/guidelines/hospital/documents", headers=R2, files=files, timeout=30).status_code == 403
+    assert (
+        requests.post(f"{BASE}/guidelines/hospital/documents", headers=R2, files=files, timeout=30).status_code == 403
+    )
 
 
 def test_decide_one_by_one_then_apply():
     org = db.organizations.find_one({"admins": "user_testreviewer01"})
-    chief = {"id": str(uuid.uuid4()), "scope": "chief", "org_id": None, "syndrome_key": "test_syn", "version": 1, "status": "awaiting_review",
-             "fields": {f: [] for f in GL.FIELDS}, "created_by": "user_testreviewer01", "created_by_kind": "ai_extracted"}
+    chief = {
+        "id": str(uuid.uuid4()),
+        "scope": "chief",
+        "org_id": None,
+        "syndrome_key": "test_syn",
+        "version": 1,
+        "status": "awaiting_review",
+        "fields": {f: [] for f in GL.FIELDS},
+        "created_by": "user_testreviewer01",
+        "created_by_kind": "ai_extracted",
+    }
     db.guideline_logic.insert_one(dict(chief))
     hdoc = db.knowledge_documents.find_one({"org_id": org["id"]})
     did = str(uuid.uuid4())
-    items = [{"id": str(uuid.uuid4()), "field": "duration", "type": "add", "icmr_index": None, "icmr_text": None, "icmr_page": None,
-              "hospital_text": "TEST synthetic duration", "page": 1, "quote": "TEST quote one", "decision": "pending"},
-             {"id": str(uuid.uuid4()), "field": "notes", "type": "add", "icmr_index": None, "icmr_text": None, "icmr_page": None,
-              "hospital_text": "TEST synthetic note", "page": 1, "quote": "TEST quote two", "decision": "pending"}]
-    db.guideline_diffs.insert_one({"id": did, "org_id": org["id"], "syndrome_key": "test_syn", "title": "TEST", "document_id": hdoc["id"],
-                                   "document_title": hdoc["title"], "chief_logic_id": chief["id"], "chief_version": chief["version"],
-                                   "chief_status": chief["status"], "items": items, "covered": True, "pages_used": [1],
-                                   "dropped_unverified": 0, "status": "open", "created_at": "2026-01-01"})
+    items = [
+        {
+            "id": str(uuid.uuid4()),
+            "field": "duration",
+            "type": "add",
+            "icmr_index": None,
+            "icmr_text": None,
+            "icmr_page": None,
+            "hospital_text": "TEST synthetic duration",
+            "page": 1,
+            "quote": "TEST quote one",
+            "decision": "pending",
+        },
+        {
+            "id": str(uuid.uuid4()),
+            "field": "notes",
+            "type": "add",
+            "icmr_index": None,
+            "icmr_text": None,
+            "icmr_page": None,
+            "hospital_text": "TEST synthetic note",
+            "page": 1,
+            "quote": "TEST quote two",
+            "decision": "pending",
+        },
+    ]
+    db.guideline_diffs.insert_one(
+        {
+            "id": did,
+            "org_id": org["id"],
+            "syndrome_key": "test_syn",
+            "title": "TEST",
+            "document_id": hdoc["id"],
+            "document_title": hdoc["title"],
+            "chief_logic_id": chief["id"],
+            "chief_version": chief["version"],
+            "chief_status": chief["status"],
+            "items": items,
+            "covered": True,
+            "pages_used": [1],
+            "dropped_unverified": 0,
+            "status": "open",
+            "created_at": "2026-01-01",
+        }
+    )
     try:
         assert requests.get(f"{BASE}/guidelines/differences/{did}", headers=R2, timeout=30).status_code == 404
-        assert requests.post(f"{BASE}/guidelines/differences/{did}/decide", headers=DEMO, timeout=30,
-                             json={"item_id": items[0]["id"], "decision": "accepted"}).status_code == 403
-        assert requests.post(f"{BASE}/guidelines/differences/{did}/apply", headers=R1, timeout=30).status_code == 409  # pending
-        r = requests.post(f"{BASE}/guidelines/differences/{did}/decide", headers=R1, timeout=30, json={"item_id": items[0]["id"], "decision": "accepted"})
+        assert (
+            requests.post(
+                f"{BASE}/guidelines/differences/{did}/decide",
+                headers=DEMO,
+                timeout=30,
+                json={"item_id": items[0]["id"], "decision": "accepted"},
+            ).status_code
+            == 403
+        )
+        assert (
+            requests.post(f"{BASE}/guidelines/differences/{did}/apply", headers=R1, timeout=30).status_code == 409
+        )  # pending
+        r = requests.post(
+            f"{BASE}/guidelines/differences/{did}/decide",
+            headers=R1,
+            timeout=30,
+            json={"item_id": items[0]["id"], "decision": "accepted"},
+        )
         assert r.status_code == 200 and r.json()["items"][0]["decided_by"] == "user_testreviewer01"
-        requests.post(f"{BASE}/guidelines/differences/{did}/decide", headers=R1, timeout=30, json={"item_id": items[1]["id"], "decision": "rejected"})
-        assert requests.post(f"{BASE}/guidelines/differences/{did}/apply", headers=R1, timeout=30).status_code == 409  # ICMR not approved
-        assert requests.post(f"{BASE}/guidelines/logic/{chief['id']}/approve", headers=R1, json={}, timeout=30).status_code == 403  # own generation
-        assert requests.post(f"{BASE}/guidelines/logic/{chief['id']}/approve", headers=R2, json={}, timeout=30).status_code == 200
+        requests.post(
+            f"{BASE}/guidelines/differences/{did}/decide",
+            headers=R1,
+            timeout=30,
+            json={"item_id": items[1]["id"], "decision": "rejected"},
+        )
+        assert (
+            requests.post(f"{BASE}/guidelines/differences/{did}/apply", headers=R1, timeout=30).status_code == 409
+        )  # ICMR not approved
+        assert (
+            requests.post(f"{BASE}/guidelines/logic/{chief['id']}/approve", headers=R1, json={}, timeout=30).status_code
+            == 403
+        )  # own generation
+        assert (
+            requests.post(f"{BASE}/guidelines/logic/{chief['id']}/approve", headers=R2, json={}, timeout=30).status_code
+            == 200
+        )
         a = requests.post(f"{BASE}/guidelines/differences/{did}/apply", headers=R1, timeout=30).json()
         assert a["accepted"] == 1 and a["rejected"] == 1
         rec = db.guideline_logic.find_one({"id": a["hospital_logic_id"]})
@@ -100,7 +194,9 @@ def test_decide_one_by_one_then_apply():
         assert db.guideline_logic.find_one({"id": chief["id"]})["fields"] == chief["fields"]  # ICMR never modified
         syn = requests.get(f"{BASE}/guidelines/test_syn", headers=R1, timeout=30)
         assert syn.status_code == 404  # synthetic key not a real syndrome; real flow covered via UI
-        assert requests.post(f"{BASE}/guidelines/differences/{did}/apply", headers=R1, timeout=30).status_code == 409  # closed
+        assert (
+            requests.post(f"{BASE}/guidelines/differences/{did}/apply", headers=R1, timeout=30).status_code == 409
+        )  # closed
     finally:
         db.guideline_diffs.delete_one({"id": did})
         db.guideline_logic.delete_many({"difference_set_id": did})

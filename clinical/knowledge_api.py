@@ -6,11 +6,11 @@ and timestamp; nothing in the system auto-approves (AI-compiled or AI-extracted 
 wait for a human). Storage paths and secrets are never returned.
 NO diagnostic reasoning, differential generation, emergency screening execution or treatment here.
 """
+
 from __future__ import annotations
 import asyncio
 import functools
 import logging
-import os
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
@@ -65,7 +65,7 @@ class SearchIn(Strict):
     published_from: Optional[str] = None
     published_to: Optional[str] = None
     review_status: Optional[List[str]] = None
-    include_unapproved: bool = False          # reviewers only — review workflow, never active use
+    include_unapproved: bool = False  # reviewers only — review workflow, never active use
     method: str = Field(default="hybrid", pattern="^(hybrid|keyword|semantic)$")
     limit: int = Field(default=8, ge=1, le=30)
 
@@ -76,8 +76,14 @@ class Ctx:
         self.uid = user["user_id"]
 
 
-def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, put_object: Callable,
-                           get_object: Callable, ocr: Optional[Callable]) -> APIRouter:
+def build_knowledge_router(
+    db,
+    get_current_user: Callable,
+    is_admin: Callable,
+    put_object: Callable,
+    get_object: Callable,
+    ocr: Optional[Callable],
+) -> APIRouter:
     r = APIRouter(prefix="/clinical/knowledge", tags=["clinical-knowledge"])
     tasks: set = set()
 
@@ -99,6 +105,7 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
                 raise HTTPException(404 if "not found" in str(ex) else 403, str(ex))
             except (IntegrityError, PHIViolation) as ex:
                 raise HTTPException(422, str(ex))
+
         return w
 
     def ent(entity: str):
@@ -114,25 +121,39 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
         out = []
         for e in items:
             src = await db[S.EVIDENCE_SOURCES].find_one(
-                {"key": e["source_key"], "status": {"$nin": ["rejected", "archived"]}}, {"_id": 0},
-                sort=[("status", 1), ("version", -1)])
+                {"key": e["source_key"], "status": {"$nin": ["rejected", "archived"]}},
+                {"_id": 0},
+                sort=[("status", 1), ("version", -1)],
+            )
             appr = await db[S.EVIDENCE_SOURCES].find_one({"key": e["source_key"], "status": "approved"}, {"_id": 0})
             src = appr or src
             if not src:
                 raise HTTPException(422, f"Evidence source '{e['source_key']}' is not registered")
-            out.append({**e, "source_id": src["id"], "source_version": src["version"],
-                        "source_title": src["title"], "jurisdiction": src["jurisdiction"],
-                        "published_date": src["published_date"]})
+            out.append(
+                {
+                    **e,
+                    "source_id": src["id"],
+                    "source_version": src["version"],
+                    "source_title": src["title"],
+                    "jurisdiction": src["jurisdiction"],
+                    "published_date": src["published_date"],
+                }
+            )
         return out
 
     async def check_links(entity: str, data: dict):
         async def exists(coll, key):
             return await db[coll].find_one({"key": key}, {"_id": 1}) is not None
+
         if entity == "relationships":
             for coll, k in ((S.DISEASES, data["disease_key"]), (S.MANIFESTATIONS, data["manifestation_key"])):
                 if not await exists(coll, k):
                     raise HTTPException(422, f"Unknown {coll[:-1]} '{k}'")
-        for k in data.get("disease_keys", []) + data.get("differential_keys", []) + ([data["disease_key"]] if data.get("disease_key") else []):
+        for k in (
+            data.get("disease_keys", [])
+            + data.get("differential_keys", [])
+            + ([data["disease_key"]] if data.get("disease_key") else [])
+        ):
             if not await exists(S.DISEASES, k):
                 raise HTTPException(422, f"Unknown disease '{k}'")
         for p in data.get("presentations", []) + ([data["presentation"]] if data.get("presentation") else []):
@@ -151,10 +172,21 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
         return data
 
     async def review_log(c: Ctx, entity, rec, decision, comment=""):
-        await db[S.KNOWLEDGE_REVIEWS].insert_one({
-            "id": str(uuid.uuid4()), "entity": entity, "record_id": rec["id"], "record_key": rec["key"],
-            "version": rec.get("version"), "decision": decision, "comment": comment, "reviewer": c.uid,
-            "reviewer_name": c.user.get("name"), "reviewer_kind": "human", "created_at": _iso()})
+        await db[S.KNOWLEDGE_REVIEWS].insert_one(
+            {
+                "id": str(uuid.uuid4()),
+                "entity": entity,
+                "record_id": rec["id"],
+                "record_key": rec["key"],
+                "version": rec.get("version"),
+                "decision": decision,
+                "comment": comment,
+                "reviewer": c.uid,
+                "reviewer_name": c.user.get("name"),
+                "reviewer_kind": "human",
+                "created_at": _iso(),
+            }
+        )
 
     async def get_rec(c: Ctx, entity: str, rid: str) -> dict:
         coll = ent(entity)[0]
@@ -171,16 +203,29 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
     # ---------------- meta / reviewers ----------------
     @r.get("/meta")
     async def meta(c: Ctx = Depends(ctx_dep)):
-        return {"statuses": K_STATES, "entities": list(ENTITIES), "can_review": c.reviewer, "is_admin": c.admin,
-                "retrieval": KS.status(), "ocr_available": ocr is not None,
-                "allowed_upload_types": sorted(KI.ALLOWED), "max_upload_mb": KI.MAX_BYTES // 1024 // 1024}
+        return {
+            "statuses": K_STATES,
+            "entities": list(ENTITIES),
+            "can_review": c.reviewer,
+            "is_admin": c.admin,
+            "retrieval": KS.status(),
+            "ocr_available": ocr is not None,
+            "allowed_upload_types": sorted(KI.ALLOWED),
+            "max_upload_mb": KI.MAX_BYTES // 1024 // 1024,
+        }
 
     @r.get("/reviewers")
     async def reviewers(c: Ctx = Depends(ctx_dep)):
         if not c.admin:
             raise HTTPException(403, "Administrator only")
-        users = await db.users.find({}, {"_id": 0, "user_id": 1, "name": 1, "email": 1, "knowledge_reviewer": 1}).to_list(500)
-        return {"items": [{**u, "is_admin": is_admin(u), "knowledge_reviewer": bool(u.get("knowledge_reviewer"))} for u in users]}
+        users = await db.users.find(
+            {}, {"_id": 0, "user_id": 1, "name": 1, "email": 1, "knowledge_reviewer": 1}
+        ).to_list(500)
+        return {
+            "items": [
+                {**u, "is_admin": is_admin(u), "knowledge_reviewer": bool(u.get("knowledge_reviewer"))} for u in users
+            ]
+        }
 
     @r.post("/reviewers")
     async def set_reviewer(body: ReviewerIn, c: Ctx = Depends(ctx_dep)):
@@ -201,7 +246,11 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
     async def presentations(q: str = "", c: Ctx = Depends(ctx_dep)):
         flt = {"name": {"$regex": q[:60], "$options": "i"}} if q else {}
         items = await db[S.CLINICAL_PRESENTATIONS].find(flt, {"_id": 0}).sort("sort_order", 1).to_list(300)
-        tpls = await db[S.CHECKLIST_TEMPLATES].find({"status": "approved"}, {"_id": 0, "id": 1, "presentation": 1, "version": 1}).to_list(1000)
+        tpls = (
+            await db[S.CHECKLIST_TEMPLATES]
+            .find({"status": "approved"}, {"_id": 0, "id": 1, "presentation": 1, "version": 1})
+            .to_list(1000)
+        )
         dz = await db[S.DISEASES].find({"status": "approved"}, {"_id": 0, "key": 1, "presentations": 1}).to_list(2000)
         for p in items:
             p["template_ids"] = [t["id"] for t in tpls if t.get("presentation") == p["key"]]
@@ -210,7 +259,9 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
 
     # ---------------- documents (declared before the generic /{entity} routes) ----------------
     async def sync_chunk_status(doc: dict):
-        await db[S.KNOWLEDGE_CHUNKS].update_many({"document_id": doc["id"]}, {"$set": {"document_status": doc["status"]}})
+        await db[S.KNOWLEDGE_CHUNKS].update_many(
+            {"document_id": doc["id"]}, {"$set": {"document_status": doc["status"]}}
+        )
 
     async def run_process(doc_id: str):
         doc = await db[S.KNOWLEDGE_DOCUMENTS].find_one({"id": doc_id}, {"_id": 0})
@@ -222,39 +273,78 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
             if not chunks:
                 raise KI.IngestError("Extraction produced no chunks")
             content_hash = KI.sha256("\n".join(c["text_hash"] for c in chunks).encode())
-            dup = await db[S.KNOWLEDGE_DOCUMENTS].find_one({"content_hash": content_hash, "id": {"$ne": doc_id},
-                                                            "status": {"$nin": ["archived", "rejected"]}}, {"_id": 0, "id": 1, "title": 1})
+            dup = await db[S.KNOWLEDGE_DOCUMENTS].find_one(
+                {"content_hash": content_hash, "id": {"$ne": doc_id}, "status": {"$nin": ["archived", "rejected"]}},
+                {"_id": 0, "id": 1, "title": 1},
+            )
             if dup:
-                raise KI.IngestError(f"Duplicate content: same text as already-ingested document '{dup['title']}' ({dup['id']})")
+                raise KI.IngestError(
+                    f"Duplicate content: same text as already-ingested document '{dup['title']}' ({dup['id']})"
+                )
             await db[S.KNOWLEDGE_DOCUMENTS].update_one({"id": doc_id}, {"$set": {"content_hash": content_hash}})
             known = await phi_guard.known_patient_identifiers(db)
-            meta_ = {"document_id": doc["id"], "source_id": src["id"], "source_key": src["key"],
-                     "source_title": src["title"], "source_type": src["source_type"], "jurisdiction": src["jurisdiction"],
-                     "published_date": src["published_date"], "source_version": src["version"],
-                     "source_edition": src.get("edition"), "source_status": src["status"],
-                     "document_title": doc["title"], "document_version": doc.get("document_version"),
-                     "document_status": "draft", "specialties": doc.get("specialties", []),
-                     "presentations": doc.get("presentations", []), "org_id": doc.get("org_id"), "created_at": _iso()}
+            meta_ = {
+                "document_id": doc["id"],
+                "source_id": src["id"],
+                "source_key": src["key"],
+                "source_title": src["title"],
+                "source_type": src["source_type"],
+                "jurisdiction": src["jurisdiction"],
+                "published_date": src["published_date"],
+                "source_version": src["version"],
+                "source_edition": src.get("edition"),
+                "source_status": src["status"],
+                "document_title": doc["title"],
+                "document_version": doc.get("document_version"),
+                "document_status": "draft",
+                "specialties": doc.get("specialties", []),
+                "presentations": doc.get("presentations", []),
+                "org_id": doc.get("org_id"),
+                "created_at": _iso(),
+            }
             for ch in chunks:
                 ch.update(meta_)
                 ch["phi_suspected"] = bool(phi_guard.scan_text(ch["text"], known))
             await db[S.KNOWLEDGE_CHUNKS].delete_many({"document_id": doc["id"]})
             await db[S.KNOWLEDGE_CHUNKS].insert_many([dict(x) for x in chunks])
-            stats = {"page_count": ex["page_count"], "chunk_count": len(chunks),
-                     "table_chunks": sum(1 for x in chunks if x["kind"] == "table"),
-                     "ocr_pages": ex["ocr_pages"], "ocr_failed_pages": ex["ocr_failed_pages"],
-                     "phi_suspected_chunks": sum(1 for x in chunks if x["phi_suspected"]),
-                     "char_count": ex["char_count"],
-                     "pages_without_text": [p["page"] for p in ex["pages"] if not p["lines"] and not p["tables"]]}
-            await db[S.KNOWLEDGE_DOCUMENTS].update_one({"id": doc_id}, {"$set": {
-                "processing_status": "extracted", "status": "draft", "extraction": stats, "extraction_error": None,
-                "processed_at": _iso()}, "$push": {"review_history": {"action": "extracted", "at": _iso(), **stats}}})
+            stats = {
+                "page_count": ex["page_count"],
+                "chunk_count": len(chunks),
+                "table_chunks": sum(1 for x in chunks if x["kind"] == "table"),
+                "ocr_pages": ex["ocr_pages"],
+                "ocr_failed_pages": ex["ocr_failed_pages"],
+                "phi_suspected_chunks": sum(1 for x in chunks if x["phi_suspected"]),
+                "char_count": ex["char_count"],
+                "pages_without_text": [p["page"] for p in ex["pages"] if not p["lines"] and not p["tables"]],
+            }
+            await db[S.KNOWLEDGE_DOCUMENTS].update_one(
+                {"id": doc_id},
+                {
+                    "$set": {
+                        "processing_status": "extracted",
+                        "status": "draft",
+                        "extraction": stats,
+                        "extraction_error": None,
+                        "processed_at": _iso(),
+                    },
+                    "$push": {"review_history": {"action": "extracted", "at": _iso(), **stats}},
+                },
+            )
         except Exception as e:  # report failure clearly — never silently
             msg = str(e) if isinstance(e, KI.IngestError) else f"Extraction failed: {type(e).__name__}"
             log.warning("knowledge extraction failed %s: %s", doc_id, e)
-            await db[S.KNOWLEDGE_DOCUMENTS].update_one({"id": doc_id}, {"$set": {
-                "processing_status": "failed", "status": "draft", "extraction_error": msg, "processed_at": _iso()},
-                "$push": {"review_history": {"action": "extraction_failed", "at": _iso(), "error": msg}}})
+            await db[S.KNOWLEDGE_DOCUMENTS].update_one(
+                {"id": doc_id},
+                {
+                    "$set": {
+                        "processing_status": "failed",
+                        "status": "draft",
+                        "extraction_error": msg,
+                        "processed_at": _iso(),
+                    },
+                    "$push": {"review_history": {"action": "extraction_failed", "at": _iso(), "error": msg}},
+                },
+            )
 
     def schedule(doc_id: str):
         t = asyncio.create_task(run_process(doc_id))
@@ -265,24 +355,35 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
 
     @r.post("/documents", status_code=201)
     @guard
-    async def upload_document(file: UploadFile = File(...), source_key: str = Form(...), title: str = Form(""),
-                              specialties: str = Form("general_medicine"), presentations: str = Form(""),
-                              document_version: str = Form(""), process: bool = Form(True),
-                              c: Ctx = Depends(ctx_dep)):
+    async def upload_document(
+        file: UploadFile = File(...),
+        source_key: str = Form(...),
+        title: str = Form(""),
+        specialties: str = Form("general_medicine"),
+        presentations: str = Form(""),
+        document_version: str = Form(""),
+        process: bool = Form(True),
+        c: Ctx = Depends(ctx_dep),
+    ):
         need_reviewer(c)
         data = await file.read(KI.MAX_BYTES + 1)
         try:
             ext, mime = KI.validate_file(file.filename or "", data)
         except KI.IngestError as ex:
             raise HTTPException(415 if "Unsupported" in str(ex) else 413 if "too large" in str(ex) else 422, str(ex))
-        src = await db[S.EVIDENCE_SOURCES].find_one({"key": source_key, "status": {"$nin": ["rejected", "archived"]}},
-                                                    {"_id": 0}, sort=[("version", -1)])
+        src = await db[S.EVIDENCE_SOURCES].find_one(
+            {"key": source_key, "status": {"$nin": ["rejected", "archived"]}}, {"_id": 0}, sort=[("version", -1)]
+        )
         if not src:
             raise HTTPException(422, f"Evidence source '{source_key}' is not registered")
         digest = KI.sha256(data)
-        dup = await db[S.KNOWLEDGE_DOCUMENTS].find_one({"sha256": digest, "status": {"$ne": "archived"}}, {"_id": 0, "id": 1, "title": 1})
+        dup = await db[S.KNOWLEDGE_DOCUMENTS].find_one(
+            {"sha256": digest, "status": {"$ne": "archived"}}, {"_id": 0, "id": 1, "title": 1}
+        )
         if dup:
-            raise HTTPException(409, f"Duplicate: this exact file is already ingested as '{dup['title']}' ({dup['id']})")
+            raise HTTPException(
+                409, f"Duplicate: this exact file is already ingested as '{dup['title']}' ({dup['id']})"
+            )
         pres = [p for p in (x.strip() for x in presentations.split(",")) if p]
         for p in pres:
             if not await db[S.CLINICAL_PRESENTATIONS].find_one({"key": p}, {"_id": 1}):
@@ -290,16 +391,33 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
         did = str(uuid.uuid4())
         path = f"medios/knowledge/{did}{ext}"
         await asyncio.to_thread(put_object, path, data, mime)
-        doc = {"id": did, "source_id": src["id"], "source_key": src["key"], "title": (title or file.filename)[:300],
-               "filename": (file.filename or "")[:200], "ext": ext, "mime": mime, "size": len(data), "sha256": digest,
-               "storage_path": path, "status": "draft", "processing_status": "uploaded",
-               "document_version": document_version[:60], "version": 1,
-               "specialties": [s for s in (x.strip() for x in specialties.split(",")) if s],
-               "presentations": pres, "created_by": c.uid, "created_by_name": c.user.get("name"),
-               "created_at": _iso(), "review_history": [{"action": "uploaded", "by": c.uid, "at": _iso()}]}
+        doc = {
+            "id": did,
+            "source_id": src["id"],
+            "source_key": src["key"],
+            "title": (title or file.filename)[:300],
+            "filename": (file.filename or "")[:200],
+            "ext": ext,
+            "mime": mime,
+            "size": len(data),
+            "sha256": digest,
+            "storage_path": path,
+            "status": "draft",
+            "processing_status": "uploaded",
+            "document_version": document_version[:60],
+            "version": 1,
+            "specialties": [s for s in (x.strip() for x in specialties.split(",")) if s],
+            "presentations": pres,
+            "created_by": c.uid,
+            "created_by_name": c.user.get("name"),
+            "created_at": _iso(),
+            "review_history": [{"action": "uploaded", "by": c.uid, "at": _iso()}],
+        }
         await c.repo.insert(S.KNOWLEDGE_DOCUMENTS, doc)
         if process:
-            await db[S.KNOWLEDGE_DOCUMENTS].update_one({"id": did}, {"$set": {"processing_status": "processing", "status": "processing"}})
+            await db[S.KNOWLEDGE_DOCUMENTS].update_one(
+                {"id": did}, {"$set": {"processing_status": "processing", "status": "processing"}}
+            )
             schedule(did)
         return await db[S.KNOWLEDGE_DOCUMENTS].find_one({"id": did}, DOC_HIDDEN)
 
@@ -312,7 +430,12 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
             q["status"] = status
         if source_key:
             q["source_key"] = source_key
-        items = await db[S.KNOWLEDGE_DOCUMENTS].find(q, {**DOC_HIDDEN, "review_history": 0}).sort("created_at", -1).to_list(500)
+        items = (
+            await db[S.KNOWLEDGE_DOCUMENTS]
+            .find(q, {**DOC_HIDDEN, "review_history": 0})
+            .sort("created_at", -1)
+            .to_list(500)
+        )
         return {"items": items}
 
     async def get_doc(c: Ctx, did: str) -> dict:
@@ -328,24 +451,49 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
     async def document(did: str, c: Ctx = Depends(ctx_dep)):
         d = await get_doc(c, did)
         d["source"] = await db[S.EVIDENCE_SOURCES].find_one({"id": d["source_id"]}, {"_id": 0})
-        d["reviews"] = await db[S.KNOWLEDGE_REVIEWS].find({"record_id": did}, {"_id": 0}).sort("created_at", -1).to_list(100)
+        d["reviews"] = (
+            await db[S.KNOWLEDGE_REVIEWS].find({"record_id": did}, {"_id": 0}).sort("created_at", -1).to_list(100)
+        )
         return d
 
     @r.get("/documents/{did}/status")
     async def document_status(did: str, c: Ctx = Depends(ctx_dep)):
         d = await get_doc(c, did)
-        return {k: d.get(k) for k in ("id", "status", "processing_status", "extraction", "extraction_error",
-                                      "index", "processed_at", "approved_at", "approved_by_name")}
+        return {
+            k: d.get(k)
+            for k in (
+                "id",
+                "status",
+                "processing_status",
+                "extraction",
+                "extraction_error",
+                "index",
+                "processed_at",
+                "approved_at",
+                "approved_by_name",
+            )
+        }
 
     @r.get("/documents/{did}/chunks")
-    async def document_chunks(did: str, page: Optional[int] = None, skip: int = Query(0, ge=0),
-                              limit: int = Query(50, ge=1, le=200), c: Ctx = Depends(ctx_dep)):
+    async def document_chunks(
+        did: str,
+        page: Optional[int] = None,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(50, ge=1, le=200),
+        c: Ctx = Depends(ctx_dep),
+    ):
         await get_doc(c, did)
         q: Dict[str, Any] = {"document_id": did}
         if page:
             q["page_start"] = page
         total = await db[S.KNOWLEDGE_CHUNKS].count_documents(q)
-        items = await db[S.KNOWLEDGE_CHUNKS].find(q, {"_id": 0, "embedding": 0}).sort("chunk_index", 1).skip(skip).to_list(limit)
+        items = (
+            await db[S.KNOWLEDGE_CHUNKS]
+            .find(q, {"_id": 0, "embedding": 0})
+            .sort("chunk_index", 1)
+            .skip(skip)
+            .to_list(limit)
+        )
         return {"total": total, "items": items}
 
     @r.post("/documents/{did}/process")
@@ -356,7 +504,9 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
             raise HTTPException(409, f"Document is {d['status']}; upload a new version instead of re-processing")
         if d["processing_status"] == "processing":
             raise HTTPException(409, "Already processing")
-        await db[S.KNOWLEDGE_DOCUMENTS].update_one({"id": did}, {"$set": {"processing_status": "processing", "status": "processing"}})
+        await db[S.KNOWLEDGE_DOCUMENTS].update_one(
+            {"id": did}, {"$set": {"processing_status": "processing", "status": "processing"}}
+        )
         schedule(did)
         return {"id": did, "processing_status": "processing"}
 
@@ -366,8 +516,13 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
         d = await get_doc(c, did)
         if d["processing_status"] not in ("extracted", "indexed") or d["status"] not in EDITABLE_STATES:
             raise HTTPException(409, f"Cannot submit: status {d['status']}, processing {d['processing_status']}")
-        await db[S.KNOWLEDGE_DOCUMENTS].update_one({"id": did}, {"$set": {"status": "awaiting_review"},
-                                                   "$push": {"review_history": hist(c, "submitted", {"comment": body.comment})}})
+        await db[S.KNOWLEDGE_DOCUMENTS].update_one(
+            {"id": did},
+            {
+                "$set": {"status": "awaiting_review"},
+                "$push": {"review_history": hist(c, "submitted", {"comment": body.comment})},
+            },
+        )
         d["status"] = "awaiting_review"
         await sync_chunk_status(d)
         await review_log(c, "documents", {"id": did, "key": d["sha256"][:12]}, "awaiting_review", body.comment)
@@ -381,9 +536,18 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
             raise HTTPException(409, "Only documents awaiting review can be approved")
         if d["created_by"] == c.uid and not c.admin:
             raise HTTPException(403, "Reviewers cannot approve documents they uploaded")
-        await db[S.KNOWLEDGE_DOCUMENTS].update_one({"id": did}, {"$set": {
-            "status": "approved", "approved_by": c.uid, "approved_by_name": c.user.get("name"), "approved_at": _iso()},
-            "$push": {"review_history": hist(c, "approved", {"comment": body.comment})}})
+        await db[S.KNOWLEDGE_DOCUMENTS].update_one(
+            {"id": did},
+            {
+                "$set": {
+                    "status": "approved",
+                    "approved_by": c.uid,
+                    "approved_by_name": c.user.get("name"),
+                    "approved_at": _iso(),
+                },
+                "$push": {"review_history": hist(c, "approved", {"comment": body.comment})},
+            },
+        )
         d["status"] = "approved"
         await sync_chunk_status(d)
         await review_log(c, "documents", {"id": did, "key": d["sha256"][:12]}, "approved", body.comment)
@@ -395,23 +559,38 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
                 if ch.get("phi_suspected"):
                     raise PHIViolation([{"type": "suspected"}])
                 # gate scans the clinical text only (hashes/ids would false-positive as phone numbers)
-                await phi_guard.embedding_gate(db, {"document_id": ch["document_id"], "text": ch["text"],
-                                                    "section_heading": ch.get("section_heading") or ""})
+                await phi_guard.embedding_gate(
+                    db,
+                    {
+                        "document_id": ch["document_id"],
+                        "text": ch["text"],
+                        "section_heading": ch.get("section_heading") or "",
+                    },
+                )
                 ok.append(ch)
             except (PHIViolation, PermissionError):
                 skipped += 1
         embedded = 0
         for i in range(0, len(ok), 64):
-            batch = ok[i:i + 64]
+            batch = ok[i : i + 64]
             vecs = await asyncio.to_thread(KS.embed, [f"{b.get('section_heading') or ''}\n{b['text']}" for b in batch])
             if vecs is None:
                 break
             for b, v in zip(batch, vecs):
-                await db[S.KNOWLEDGE_CHUNKS].update_one({"id": b["id"]}, {"$set": {"embedding": v.tolist(), "embedding_model": KS.MODEL_NAME}})
+                await db[S.KNOWLEDGE_CHUNKS].update_one(
+                    {"id": b["id"]}, {"$set": {"embedding": v.tolist(), "embedding_model": KS.MODEL_NAME}}
+                )
                 embedded += 1
-        index = {"keyword_indexed": len(chunks), "embedded": embedded, "skipped_phi": skipped,
-                 "embedding_model": KS.MODEL_NAME if embedded else None, "indexed_at": _iso()}
-        await db[S.KNOWLEDGE_DOCUMENTS].update_one({"id": did}, {"$set": {"processing_status": "indexed", "index": index}})
+        index = {
+            "keyword_indexed": len(chunks),
+            "embedded": embedded,
+            "skipped_phi": skipped,
+            "embedding_model": KS.MODEL_NAME if embedded else None,
+            "indexed_at": _iso(),
+        }
+        await db[S.KNOWLEDGE_DOCUMENTS].update_one(
+            {"id": did}, {"$set": {"processing_status": "indexed", "index": index}}
+        )
         return {"id": did, "status": "approved", "index": index}
 
     @r.post("/documents/{did}/reject")
@@ -420,8 +599,13 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
         d = await get_doc(c, did)
         if d["status"] not in ("awaiting_review", "draft"):
             raise HTTPException(409, f"Cannot reject a {d['status']} document")
-        await db[S.KNOWLEDGE_DOCUMENTS].update_one({"id": did}, {"$set": {"status": "rejected", "rejection_reason": body.reason},
-                                                   "$push": {"review_history": hist(c, "rejected", {"reason": body.reason})}})
+        await db[S.KNOWLEDGE_DOCUMENTS].update_one(
+            {"id": did},
+            {
+                "$set": {"status": "rejected", "rejection_reason": body.reason},
+                "$push": {"review_history": hist(c, "rejected", {"reason": body.reason})},
+            },
+        )
         d["status"] = "rejected"
         await sync_chunk_status(d)
         await review_log(c, "documents", {"id": did, "key": d["sha256"][:12]}, "rejected", body.reason)
@@ -434,7 +618,9 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
             raise HTTPException(403, "Unapproved knowledge is visible only in the reviewer workflow")
         f = body.model_dump(exclude={"query", "include_unapproved", "method", "limit"})
         f["org_scope"] = c.user.get("org_id")
-        res = await KS.search(db, body.query, f, active_only=not body.include_unapproved, method=body.method, limit=body.limit)
+        res = await KS.search(
+            db, body.query, f, active_only=not body.include_unapproved, method=body.method, limit=body.limit
+        )
         # Approved structured knowledge matches (keyword on names/synonyms/titles).
         words = [w for w in body.query.lower().split() if len(w) > 2][:6]
         structured = []
@@ -442,15 +628,37 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
             rx = "|".join(map(__import__("re").escape, words))
             for slug in ("diseases", "investigations", "red-flags", "pathways", "rules"):
                 coll, _, label = ENTITIES[slug]
-                q: Dict[str, Any] = {"status": "approved", "$or": [{label: {"$regex": rx, "$options": "i"}},
-                                                                    {"synonyms": {"$regex": rx, "$options": "i"}}]}
+                q: Dict[str, Any] = {
+                    "status": "approved",
+                    "$or": [{label: {"$regex": rx, "$options": "i"}}, {"synonyms": {"$regex": rx, "$options": "i"}}],
+                }
                 if body.presentation and slug != "rules":
                     q["$and"] = [{"$or": [{"presentations": body.presentation}, {"presentation": body.presentation}]}]
                 for d in await db[coll].find(q, {"_id": 0}).limit(5).to_list(5):
-                    structured.append({"entity": slug, "id": d["id"], "key": d["key"], "label": d.get(label),
-                                       "version": d["version"], "status": d["status"],
-                                       "evidence": [{k: e.get(k) for k in ("source_key", "source_id", "source_version", "locator",
-                                                                           "jurisdiction", "source_title")} for e in d.get("evidence", [])]})
+                    structured.append(
+                        {
+                            "entity": slug,
+                            "id": d["id"],
+                            "key": d["key"],
+                            "label": d.get(label),
+                            "version": d["version"],
+                            "status": d["status"],
+                            "evidence": [
+                                {
+                                    k: e.get(k)
+                                    for k in (
+                                        "source_key",
+                                        "source_id",
+                                        "source_version",
+                                        "locator",
+                                        "jurisdiction",
+                                        "source_title",
+                                    )
+                                }
+                                for e in d.get("evidence", [])
+                            ],
+                        }
+                    )
         res["structured"] = structured
         res["active_clinical_use"] = not body.include_unapproved
         return res
@@ -481,15 +689,22 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
                     per_key[d["key"]] = per_key.get(d["key"], 0) + 1
                 for e in d.get("evidence", []):
                     if e.get("source_id") not in src_ids:
-                        problems.append({"entity": slug, "id": d["id"], "problem": f"evidence source {e.get('source_key')} missing"})
-            problems += [{"entity": slug, "key": k, "problem": f"{n} approved versions"} for k, n in per_key.items() if n > 1]
-        async for rel in db[S.DISEASE_MANIFESTATIONS].find({}, {"_id": 0, "id": 1, "disease_key": 1, "manifestation_key": 1}):
+                        problems.append(
+                            {"entity": slug, "id": d["id"], "problem": f"evidence source {e.get('source_key')} missing"}
+                        )
+            problems += [
+                {"entity": slug, "key": k, "problem": f"{n} approved versions"} for k, n in per_key.items() if n > 1
+            ]
+        async for rel in db[S.DISEASE_MANIFESTATIONS].find(
+            {}, {"_id": 0, "id": 1, "disease_key": 1, "manifestation_key": 1}
+        ):
             for coll, k in ((S.DISEASES, rel["disease_key"]), (S.MANIFESTATIONS, rel["manifestation_key"])):
                 if not await db[coll].find_one({"key": k}, {"_id": 1}):
                     problems.append({"entity": "relationships", "id": rel["id"], "problem": f"missing {k}"})
         doc_ids = {d["id"] for d in await db[S.KNOWLEDGE_DOCUMENTS].find({}, {"_id": 0, "id": 1}).to_list(10000)}
-        bad_chunks = await db[S.KNOWLEDGE_CHUNKS].count_documents({"$or": [{"document_id": {"$nin": list(doc_ids)}},
-                                                                            {"source_id": {"$nin": list(src_ids)}}]})
+        bad_chunks = await db[S.KNOWLEDGE_CHUNKS].count_documents(
+            {"$or": [{"document_id": {"$nin": list(doc_ids)}}, {"source_id": {"$nin": list(src_ids)}}]}
+        )
         if bad_chunks:
             problems.append({"entity": "chunks", "problem": f"{bad_chunks} chunks with missing document/source"})
         return {"ok": not problems, "problems": problems[:200]}
@@ -502,10 +717,23 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
             if not c.reviewer:
                 q["status"] = "approved"
             for d in await db[coll].find(q, {"_id": 0}).to_list(500):
-                out.append({"entity": slug, "id": d["id"], "key": d["key"], "label": d.get(label), "status": d["status"],
-                            "conflict_note": d.get("conflict_note"),
-                            "statements": [{k: e.get(k) for k in ("source_key", "source_title", "jurisdiction", "locator", "statement")}
-                                           for e in d.get("evidence", [])]})
+                out.append(
+                    {
+                        "entity": slug,
+                        "id": d["id"],
+                        "key": d["key"],
+                        "label": d.get(label),
+                        "status": d["status"],
+                        "conflict_note": d.get("conflict_note"),
+                        "statements": [
+                            {
+                                k: e.get(k)
+                                for k in ("source_key", "source_title", "jurisdiction", "locator", "statement")
+                            }
+                            for e in d.get("evidence", [])
+                        ],
+                    }
+                )
         return {"items": out}
 
     @r.post("/approve-all")
@@ -516,9 +744,13 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
         note = body.comment or "Bulk approved on the account owner's instruction"
         counts: Dict[str, int] = {}
         skipped = 0
-        for slug, (coll, _, _) in ENTITIES.items():   # sources first, so evidence resolves to approved sources
+        for slug, (coll, _, _) in ENTITIES.items():  # sources first, so evidence resolves to approved sources
             n = 0
-            for rec in await db[coll].find({"status": "awaiting_review", "org_id": {"$in": [None]}}, {"_id": 0, "id": 1}).to_list(5000):
+            for rec in (
+                await db[coll]
+                .find({"status": "awaiting_review", "org_id": {"$in": [None]}}, {"_id": 0, "id": 1})
+                .to_list(5000)
+            ):
                 try:
                     await transition(slug, rec["id"], c, "approve", note)
                     n += 1
@@ -526,8 +758,18 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
                     skipped += 1
             counts[slug] = n
         docs = 0
-        for d in await db[S.KNOWLEDGE_DOCUMENTS].find({"org_id": None, "status": {"$in": ["draft", "awaiting_review"]},
-                                                        "processing_status": {"$in": ["extracted", "indexed"]}}, {"_id": 0, "id": 1, "status": 1}).to_list(500):
+        for d in (
+            await db[S.KNOWLEDGE_DOCUMENTS]
+            .find(
+                {
+                    "org_id": None,
+                    "status": {"$in": ["draft", "awaiting_review"]},
+                    "processing_status": {"$in": ["extracted", "indexed"]},
+                },
+                {"_id": 0, "id": 1, "status": 1},
+            )
+            .to_list(500)
+        ):
             try:
                 if d["status"] == "draft":
                     await submit_document(d["id"], ReviewIn(comment=note), c)
@@ -538,11 +780,20 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
         counts["documents"] = docs
         await c.repo.audit("knowledge_bulk_approved", "knowledge", "all", {"counts": counts, "skipped": skipped})
         return {"approved": counts, "skipped": skipped}
+
     @r.get("/{entity}")
-    async def list_records(entity: str, status: Optional[str] = None, q: str = "", presentation: Optional[str] = None,
-                           all_versions: bool = False, c: Ctx = Depends(ctx_dep)):
+    async def list_records(
+        entity: str,
+        status: Optional[str] = None,
+        q: str = "",
+        presentation: Optional[str] = None,
+        all_versions: bool = False,
+        c: Ctx = Depends(ctx_dep),
+    ):
         coll, _, label = ent(entity)
-        flt: Dict[str, Any] = {"org_id": {"$in": [None, c.user.get("org_id") or "__none__"]}}  # hospital sources stay private
+        flt: Dict[str, Any] = {
+            "org_id": {"$in": [None, c.user.get("org_id") or "__none__"]}
+        }  # hospital sources stay private
         if not c.reviewer:
             flt["status"] = "approved"
         elif status:
@@ -550,10 +801,15 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
                 raise HTTPException(422, "Unknown status")
             flt["status"] = status
         if q:
-            flt["$or"] = [{label: {"$regex": __import__("re").escape(q[:60]), "$options": "i"}}, {"key": {"$regex": __import__("re").escape(q[:60])}}]
+            flt["$or"] = [
+                {label: {"$regex": __import__("re").escape(q[:60]), "$options": "i"}},
+                {"key": {"$regex": __import__("re").escape(q[:60])}},
+            ]
         if presentation:
             flt["$and"] = [{"$or": [{"presentations": presentation}, {"presentation": presentation}]}]
-        rows = await db[coll].find(flt, {"_id": 0, "review_history": 0}).sort([("key", 1), ("version", -1)]).to_list(3000)
+        rows = (
+            await db[coll].find(flt, {"_id": 0, "review_history": 0}).sort([("key", 1), ("version", -1)]).to_list(3000)
+        )
         if not all_versions and not status:
             seen, keep = set(), []
             for d in rows:
@@ -575,22 +831,49 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
         data = await validated(entity, body)
         if await db[coll].find_one({"key": data["key"]}, {"_id": 1}):
             raise HTTPException(409, f"'{data['key']}' already exists — edit it to create a new version")
-        doc = {**data, "version": 1, "status": "draft", "created_by": c.uid, "created_by_kind": "human",
-               "review_history": [hist(c, "created")], "previous_version_id": None, "change_summary": []}
+        doc = {
+            **data,
+            "version": 1,
+            "status": "draft",
+            "created_by": c.uid,
+            "created_by_kind": "human",
+            "review_history": [hist(c, "created")],
+            "previous_version_id": None,
+            "change_summary": [],
+        }
         doc = await c.repo.insert(coll, doc)
         return clean(doc)
 
     @r.get("/{entity}/{rid}")
     async def get_record(entity: str, rid: str, c: Ctx = Depends(ctx_dep)):
         rec = await get_rec(c, entity, rid)
-        rec["reviews"] = await db[S.KNOWLEDGE_REVIEWS].find({"record_id": rid}, {"_id": 0}).sort("created_at", -1).to_list(100)
+        rec["reviews"] = (
+            await db[S.KNOWLEDGE_REVIEWS].find({"record_id": rid}, {"_id": 0}).sort("created_at", -1).to_list(100)
+        )
         if entity == "diseases":
-            rels = await db[S.DISEASE_MANIFESTATIONS].find(
-                {"disease_key": rec["key"], **({} if c.reviewer else {"status": "approved"})}, {"_id": 0, "review_history": 0}).to_list(500)
-            mk = {m["key"]: m for m in await db[S.MANIFESTATIONS].find({"key": {"$in": [x["manifestation_key"] for x in rels]}}, {"_id": 0, "key": 1, "name": 1, "kind": 1}).to_list(1000)}
+            rels = (
+                await db[S.DISEASE_MANIFESTATIONS]
+                .find(
+                    {"disease_key": rec["key"], **({} if c.reviewer else {"status": "approved"})},
+                    {"_id": 0, "review_history": 0},
+                )
+                .to_list(500)
+            )
+            mk = {
+                m["key"]: m
+                for m in await db[S.MANIFESTATIONS]
+                .find(
+                    {"key": {"$in": [x["manifestation_key"] for x in rels]}}, {"_id": 0, "key": 1, "name": 1, "kind": 1}
+                )
+                .to_list(1000)
+            }
             rec["relationships"] = [{**x, "manifestation": mk.get(x["manifestation_key"])} for x in rels]
         if entity == "sources":
-            rec["documents"] = await db[S.KNOWLEDGE_DOCUMENTS].find({"source_key": rec["key"]}, {**DOC_HIDDEN, "review_history": 0}).to_list(200)
+            rec["documents"] = (
+                await db[S.KNOWLEDGE_DOCUMENTS]
+                .find({"source_key": rec["key"]}, {**DOC_HIDDEN, "review_history": 0})
+                .to_list(200)
+            )
         return rec
 
     @r.get("/{entity}/{rid}/versions")
@@ -615,20 +898,37 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
             raise HTTPException(409, f"Not the latest version (v{latest['version']} exists) — edit the latest")
         current = {k: v for k, v in rec.items() if k in model.model_fields}
         if "evidence" in current:  # back to input shape
-            current["evidence"] = [{k: e.get(k, "") for k in ("source_key", "locator", "statement")} for e in current["evidence"]]
+            current["evidence"] = [
+                {k: e.get(k, "") for k in ("source_key", "locator", "statement")} for e in current["evidence"]
+            ]
         data = await validated(entity, {**current, **body})
         changes = diff({k: rec.get(k) for k in data}, data)
         if not changes:
             return rec
         if rec["status"] in EDITABLE_STATES:  # unapproved draft: edit in place, keep a change log
-            await c.repo.update(coll, rid, {**data, "status": "draft", "review_history": rec.get("review_history", []) + [hist(c, "edited", {"changes": changes})]})
+            await c.repo.update(
+                coll,
+                rid,
+                {
+                    **data,
+                    "status": "draft",
+                    "review_history": rec.get("review_history", []) + [hist(c, "edited", {"changes": changes})],
+                },
+            )
             return clean(await db[coll].find_one({"id": rid}))
         if rec["status"] == "archived":
             raise HTTPException(409, "Archived records cannot be edited")
         # approved / awaiting / superseded -> NEW version; the previous version is never overwritten
-        doc = {**data, "version": rec["version"] + 1, "status": "draft", "created_by": c.uid, "created_by_kind": "human",
-               "previous_version_id": rec["id"], "change_summary": changes,
-               "review_history": [hist(c, "new_version", {"from_version": rec["version"]})]}
+        doc = {
+            **data,
+            "version": rec["version"] + 1,
+            "status": "draft",
+            "created_by": c.uid,
+            "created_by_kind": "human",
+            "previous_version_id": rec["id"],
+            "change_summary": changes,
+            "review_history": [hist(c, "new_version", {"from_version": rec["version"]})],
+        }
         doc = await c.repo.insert(coll, doc)
         return clean(doc)
 
@@ -655,14 +955,33 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
             if not c.admin:
                 raise HTTPException(403, "Administrator only")
             new = "archived"
-        changes: Dict[str, Any] = {"status": new, "review_history": rec.get("review_history", []) + [hist(c, action, {"comment": comment})]}
+        changes: Dict[str, Any] = {
+            "status": new,
+            "review_history": rec.get("review_history", []) + [hist(c, action, {"comment": comment})],
+        }
         if new == "approved":
-            changes.update(approved_by=c.uid, approved_by_name=c.user.get("name"), approved_at=_iso(), approved_by_kind="human")
-            for old in await db[coll].find({"key": rec["key"], "status": "approved", "id": {"$ne": rid}}, {"_id": 0}).to_list(50):
-                await c.repo.update(coll, old["id"], {"status": "superseded", "superseded_by": rid,
-                                                      "review_history": old.get("review_history", []) + [hist(c, "superseded", {"by_version": rec["version"]})]})
+            changes.update(
+                approved_by=c.uid, approved_by_name=c.user.get("name"), approved_at=_iso(), approved_by_kind="human"
+            )
+            for old in (
+                await db[coll]
+                .find({"key": rec["key"], "status": "approved", "id": {"$ne": rid}}, {"_id": 0})
+                .to_list(50)
+            ):
+                await c.repo.update(
+                    coll,
+                    old["id"],
+                    {
+                        "status": "superseded",
+                        "superseded_by": rid,
+                        "review_history": old.get("review_history", [])
+                        + [hist(c, "superseded", {"by_version": rec["version"]})],
+                    },
+                )
                 if entity == "sources":
-                    await db[S.KNOWLEDGE_CHUNKS].update_many({"source_id": old["id"]}, {"$set": {"source_status": "superseded"}})
+                    await db[S.KNOWLEDGE_CHUNKS].update_many(
+                        {"source_id": old["id"]}, {"$set": {"source_status": "superseded"}}
+                    )
             if entity == "sources":
                 await db[S.KNOWLEDGE_CHUNKS].update_many({"source_id": rid}, {"$set": {"source_status": "approved"}})
         if new == "rejected":
@@ -703,8 +1022,16 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
         by = await db[S.EVIDENCE_SOURCES].find_one({"key": body.by_source_key, "status": "approved"}, {"_id": 0})
         if not by or by["key"] == rec["key"]:
             raise HTTPException(422, "Superseding source must be a different, approved source")
-        await c.repo.update(S.EVIDENCE_SOURCES, rid, {"status": "superseded", "superseded_by": by["id"],
-                            "review_history": rec.get("review_history", []) + [hist(c, "superseded", {"by": by["key"], "comment": body.comment})]})
+        await c.repo.update(
+            S.EVIDENCE_SOURCES,
+            rid,
+            {
+                "status": "superseded",
+                "superseded_by": by["id"],
+                "review_history": rec.get("review_history", [])
+                + [hist(c, "superseded", {"by": by["key"], "comment": body.comment})],
+            },
+        )
         await db[S.KNOWLEDGE_CHUNKS].update_many({"source_id": rid}, {"$set": {"source_status": "superseded"}})
         await review_log(c, "sources", rec, "superseded", body.comment)
         return clean(await db[S.EVIDENCE_SOURCES].find_one({"id": rid}))
