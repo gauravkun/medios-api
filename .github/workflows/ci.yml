@@ -20,7 +20,7 @@ jobs:
       - run: uv run mypy
       - run: uv run bandit -c pyproject.toml -r clinical server.py -q -ll
       - run: uv run pip-audit --strict --skip-editable $(grep -v '^#' security/audit-baseline.txt | sed 's/^/--ignore-vuln /')
-      - run: uv run pytest -m unit -n 0 --cov=clinical --cov-report=term-missing
+      - run: uv run pytest tests/unit -m unit -n 0 --cov=clinical --cov-report=term-missing
   secrets:
     runs-on: ubuntu-latest
     steps:

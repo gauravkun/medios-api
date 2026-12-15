@@ -23,7 +23,7 @@ switch ($Task) {
   "format"    { Run "uv run ruff format ." }
   "types"     { Run "uv run mypy" }
   "security"  { Run "uv run bandit -c pyproject.toml -r clinical server.py -q -ll"; $ign = (Get-Content security/audit-baseline.txt | Where-Object { $_ -and -not $_.StartsWith("#") } | ForEach-Object { "--ignore-vuln $_" }) -join " "; Run "uv run pip-audit --strict --skip-editable $ign" }
-  "test-unit" { Run "uv run pytest -m unit -n 0" }
+  "test-unit" { Run "uv run pytest tests/unit -m unit -n 0" }
   "test-int"  { Run "uv run pytest -m integration -n 0" }
   "check"     { & $PSCommandPath lint; & $PSCommandPath types; & $PSCommandPath security; & $PSCommandPath test-unit }
   default     { throw "unknown task $Task" }

@@ -13,7 +13,7 @@ MediOS handles patient data. **Clinical safety and privacy outrank speed.** When
 | Lint + format check | `uv run ruff check . && uv run ruff format --check .` |
 | Types | `uv run mypy` |
 | Security | `uv run bandit -c pyproject.toml -r clinical server.py` and `uv run pip-audit` |
-| Unit tests (no DB) | `uv run pytest -m unit -n 0` |
+| Unit tests (no DB) | `uv run pytest tests/unit -m unit -n 0` |
 | Integration tests (needs Mongo + running API) | `uv run pytest -m integration -n 0` |
 | Everything CI runs | `./tasks.ps1 check` |
 
