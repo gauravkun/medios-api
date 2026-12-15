@@ -84,4 +84,4 @@ ignore_errors = true
 exclude_dirs = [".venv", "tests", ".models"]
 
 [tool.ruff.format]
-# Formatting is enforced on changed files only (pre-commit / CI diff check); 37 legacy files are not yet formatted.
+# Formatting is enforced on new/pushed files only (pre-push hook / CI diff check); legacy files are not yet formatted (see `ruff format --check .`).
