@@ -2,7 +2,7 @@
 
 - Source: https://fastapi.tiangolo.com/tutorial/security/ ; https://fastapi.tiangolo.com/tutorial/dependencies/ ; https://fastapi.tiangolo.com/tutorial/testing/ ; https://fastapi.tiangolo.com/advanced/testing-dependencies/ ; https://fastapi.tiangolo.com/tutorial/bigger-applications/ ; https://fastapi.tiangolo.com/tutorial/cors/
 - Retrieved: 2026-12-16
-- Version: none of the pages state a FastAPI version (they track the latest release). The dependencies page says `Annotated` support arrived in 0.95.0 (use 0.95.1 or later). The repo pins 0.110.1, so re-check any behavior that matters against that release.
+- Version: none of the pages state a FastAPI version (they track the latest release). The dependencies page says `Annotated` support arrived in 0.95.0 (use 0.95.1 or later). The repo pins 0.168.1 (see `pyproject.toml`), so re-check any behavior that matters against that release.
 
 ## Key points
 
@@ -40,5 +40,5 @@ CORS
 - Bearer tokens are sent in the `Authorization` header, so CORS must list explicit origins (no `*`) and only the needed methods/headers; never combine `allow_credentials=True` with wildcards.
 - Terminate TLS in front of the API; OAuth2/bearer tokens give no transport protection by themselves.
 - In pytest, authenticate via `app.dependency_overrides[get_current_user]` and always clear it in a fixture teardown to avoid cross-test leakage, which matters under pytest-xdist.
-- Use `Annotated[..., Depends(...)]` aliases (e.g. `CurrentUser`, `DbDep`) for consistency; supported since 0.95, so fine for 0.110.1.
+- Use `Annotated[..., Depends(...)]` aliases (e.g. `CurrentUser`, `DbDep`) for consistency; supported since 0.95, so fine for the pinned version.
 - `TestClient` is sync; for tests that call Motor directly, use an async test approach (see the advanced "Async Tests" page, not yet fetched) rather than mixing event loops.

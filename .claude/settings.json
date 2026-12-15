@@ -10,13 +10,18 @@
       "Bash(./tasks.ps1:*)",
       "Bash(git status:*)",
       "Bash(git diff:*)",
-      "Bash(git log:*)"
+      "Bash(git log:*)",
+      "Bash(git push origin develop)",
+      "Bash(git push -u origin develop)"
     ],
     "deny": [
       "Read(./.env)",
       "Read(./.env.*)",
-      "Bash(git push:*)",
-      "Bash(git reset --hard:*)"
+      "Bash(git reset --hard:*)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)",
+      "Bash(git push * main:*)",
+      "Bash(git push * --delete:*)"
     ]
   },
   "hooks": {

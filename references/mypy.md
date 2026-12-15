@@ -15,7 +15,7 @@
 
 ## Applies to medios-api
 
-- Start with `[tool.mypy] python_version = "3.12"`, `warn_unused_configs = true`, `warn_return_any = true`, then enable `disallow_untyped_defs` via overrides for new/clean packages (e.g. auth, models) first.
+- Start with `[tool.mypy] python_version = "3.14"`, `warn_unused_configs = true`, `warn_return_any = true`, then enable `disallow_untyped_defs` via overrides for new/clean packages (e.g. auth, models) first.
 - List legacy modules in a `[[tool.mypy.overrides]]` with `ignore_errors = true` as the "baseline", and delete entries as modules get fixed so the list only shrinks.
 - Use `ignore_missing_imports` overrides narrowly for specific untyped libs (e.g. motor, if stubs are lacking) rather than globally.
 - Pin the mypy version in the dev dependency group and run `uv run mypy` in CI to prevent regressions.

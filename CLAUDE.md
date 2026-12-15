@@ -21,7 +21,7 @@ A change is not done until `check` passes locally. Never edit `addopts` in `pyte
 
 ## 2. Coding standards
 
-- **Python ≥ 3.12**, `from __future__ import annotations` in new modules, full type hints on new/changed public functions. Formatter and linter: ruff (config in `pyproject.toml`). Line length 120.
+- **Python 3.14.11** (pinned in `.python-version`; `requires-python = ">=3.14"` in `pyproject.toml`), `from __future__ import annotations` in new modules, full type hints on new/changed public functions. Formatter and linter: ruff (config in `pyproject.toml`). Line length 120.
 - **Async everywhere on request paths.** No blocking I/O (requests, file reads, PyMuPDF, embeddings) in `async def` without `run_in_threadpool`/`asyncio.to_thread`.
 - **Pydantic models for every request body.** No `Dict[str, Any]` bodies on new endpoints; validate length, enum and range. Reject unknown fields on clinical models (`extra="forbid"`).
 - **Errors:** raise `HTTPException` with a stable, human-readable `detail`; never leak stack traces, query internals or PHI in messages. Don't swallow exceptions silently (`except: pass` is forbidden outside documented idempotent cases).

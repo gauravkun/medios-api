@@ -16,9 +16,9 @@
 
 ## Applies to medios-api
 
-- Suggested starting point in `pyproject.toml`: `[tool.ruff.lint] extend-select = ["E","F","I","B","S","UP","ASYNC"]` (verify each prefix on the rules page), with `requires-python = ">=3.12"` driving the target version.
+- Suggested starting point in `pyproject.toml`: `[tool.ruff.lint] extend-select = ["E","F","I","B","S","UP","ASYNC"]` (verify each prefix on the rules page), with `requires-python = ">=3.14"` driving the target version.
 - Add `[tool.ruff.lint.per-file-ignores] "tests/**" = ["S101"]` so pytest asserts are allowed while S101 stays on in app code.
-- B008 will flag FastAPI's `Depends(...)` in argument defaults; prefer `Annotated[T, Depends(...)]` (works on 0.110.1) or configure `lint.flake8-bugbear.extend-immutable-calls` (option name to be verified in the Ruff settings reference; not fetched).
+- B008 will flag FastAPI's `Depends(...)` in argument defaults; prefer `Annotated[T, Depends(...)]` (works on the pinned FastAPI) or configure `lint.flake8-bugbear.extend-immutable-calls` (option name to be verified in the Ruff settings reference; not fetched).
 - Enable B904 so `raise HTTPException(...) from exc` is used inside except blocks, avoiding swallowed causes.
 - In CI run `uv run ruff check .` and `uv run ruff format --check .`; non-zero exit fails the job. Adopt on existing code with `--add-noqa` if the first run is noisy.
 - S rules complement but do not replace bandit and pip-audit.

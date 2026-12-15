@@ -2,7 +2,7 @@
 
 - Source: https://motor.readthedocs.io/en/stable/tutorial-asyncio.html ; https://www.mongodb.com/docs/manual/faq/fundamentals/ ; https://www.mongodb.com/docs/manual/core/schema-validation/
 - Retrieved: 2026-12-16
-- Version: Motor docs describe Motor 3.7.1 (repo pins 3.3.1, so APIs may differ slightly). MongoDB manual pages were the 9.0 (Current) docs.
+- Version: Motor docs describe Motor 3.7.1 (repo now uses Motor 3.7.1). MongoDB manual pages were the 9.0 (Current) docs.
 
 ## Key points
 
@@ -27,5 +27,5 @@ Schema validation
 - Never pass request JSON as a Mongo filter. Validate with Pydantic models (typed `str`/`int`/ObjectId fields, `extra="forbid"`) so a field like `{"$ne": null}` is rejected before reaching a query; reject keys starting with `$` in any free-form dict.
 - Do not use `$where`/server-side JS; consider disabling JS on the deployment.
 - Always bound result sets: `to_list(length=N)` or `async for` with `.limit()`; paginate patient/record listings.
-- Treat Motor's announced deprecation as a roadmap item: keep DB access behind a thin repository layer to ease a later move to PyMongo Async; check whether pinned 3.3.1 works with the planned Python 3.12+ and newer PyMongo.
+- Treat Motor's announced deprecation as a roadmap item: keep DB access behind a thin repository layer to ease a later move to PyMongo Async; Motor 3.7.1 is now in use on Python 3.14 and newer PyMongo.
 - Consider collection-level schema validation as defense in depth for medical records (verify exact options in the 9.0 subpages before use).

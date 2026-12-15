@@ -21,4 +21,4 @@
 - Run tools through `uv run pytest -n auto`, `uv run ruff check`, `uv run mypy` so they use the locked environment.
 - Put pytest, pytest-xdist, pytest-asyncio, ruff, mypy, bandit, pip-audit in `[dependency-groups]` (e.g. `dev`, optionally a separate `security` or `lint` group); production images should install without dev groups (`--no-dev`).
 - Commit `uv.lock`; review lockfile diffs as dependency changes in PRs, and upgrade deliberately with `uv lock --upgrade-package <name>`.
-- Python >=3.12 is declared via `requires-python`; keep the lock resolved for it.
+- Python >=3.14 (pinned 3.14.11 in `.python-version`) is declared via `requires-python`; keep the lock resolved for it.

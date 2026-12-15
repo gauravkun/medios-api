@@ -2,13 +2,13 @@
 name = "medios-api"
 version = "0.1.0"
 description = "MediOS backend API (FastAPI + MongoDB)"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = [
-    "fastapi==0.110.1",
-    "starlette==0.37.2",
-    "uvicorn==0.25.0",
-    "motor==3.3.1",
-    "pymongo==4.6.3",
+    "fastapi==0.168.1",
+    "starlette>=1.3.1",  # floor = first release with all known fixes (see security/audit-baseline.txt history)
+    "uvicorn>=0.34",
+    "motor>=3.7.1",
+    "pymongo>=4.18.3",
     "pydantic>=2.5",
     "httpx==0.28.1",
     "requests",
@@ -38,7 +38,7 @@ package = false
 
 [tool.ruff]
 line-length = 120
-target-version = "py312"
+target-version = "py314"
 extend-exclude = [".models", ".venv"]
 
 [tool.ruff.lint]
@@ -62,7 +62,7 @@ ignore = [
 "clinical/knowledge_seed.py" = ["S110"]
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.14"
 files = ["clinical", "server.py"]
 ignore_missing_imports = true
 warn_unused_ignores = true

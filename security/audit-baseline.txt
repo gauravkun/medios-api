@@ -1,14 +1,2 @@
-# Known, accepted-for-now pip-audit findings (DECISIONS.md ADR-004). Remove each ID when the dependency is upgraded.
-# Found 2026-12-16 in pymongo 4.6.3 (fix >=4.18.3) and starlette 0.37.2 (fix >=1.3.1; the FastAPI 0.110.1 pin blocks it).
-PYSEC-2026-4294
-PYSEC-2026-4295
-PYSEC-2026-4296
-PYSEC-2026-4297
-CVE-2026-106435
-PYSEC-2026-161
-PYSEC-2026-248
-PYSEC-2026-249
-PYSEC-2026-1941
-PYSEC-2026-1943
-PYSEC-2026-2280
-PYSEC-2026-2281
+# Accepted pip-audit findings (one ID per line). Empty since the 2026-12-16 dependency upgrade (DECISIONS ADR-013).
+# Add an ID only with a dated reason and an ADR; remove it when the dependency is upgraded.
