@@ -16,12 +16,16 @@
     ],
     "deny": [
       "Read(./.env)",
-      "Read(./.env.*)",
       "Bash(git reset --hard:*)",
       "Bash(git push --force:*)",
       "Bash(git push -f:*)",
       "Bash(git push * main:*)",
-      "Bash(git push * --delete:*)"
+      "Bash(git push * --delete:*)",
+      "Read(./.env.local)",
+      "Read(./.env.development)",
+      "Read(./.env.production)",
+      "Read(./.env.staging)",
+      "Read(./.env.test)"
     ]
   },
   "hooks": {
