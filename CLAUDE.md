@@ -69,7 +69,7 @@ Targets: **OWASP ASVS Level 2** for the whole API and **Level 3-style controls f
 Review checklist (QA blocks release on any unchecked, applicable item):
 
 - **Broken object-level authorization** — every `/{id}` route verifies the resource belongs to the caller (tenant filter), tested with a second user.
-- **Broken authentication** — tokens are opaque, expiring, revocable (logout deletes). Do **not** accept tokens in query strings on new endpoints (current `?token=` support exists for file links; see MEMORY known gaps). Rate-limit auth routes.
+- **Broken authentication** — tokens are opaque, expiring, revocable (logout deletes). Never accept tokens in query strings: file and PDF links use short-lived signed URLs (`clinical/signed_urls.py`, ADR-015); the legacy `?token=` is off in production and removed once `medios-app` migrates. Rate-limit auth routes.
 - **Broken object-property-level authorization / mass assignment** — response models whitelist fields; request models forbid extra fields; never `**body` into a DB update.
 - **Unrestricted resource consumption** — body-size limits, upload limits (type by magic bytes), pagination caps (`limit` ≤ 100), per-user rate/usage limits that are enforced and shared across processes (the in-memory burst limiter is not sufficient behind >1 worker).
 - **Broken function-level authorization** — admin routes use `is_admin`; test the negative case.

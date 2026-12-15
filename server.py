@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from seed_data import get_complaint_docs, get_form_schemas, FORM_SCHEMAS, DEPARTMENTS, ENCOUNTER_TYPES
 import cardio_data
 import clinical
-from clinical import runtime_config
+from clinical import runtime_config, signed_urls
 from clinical.encounter_update import EncounterUpdate
 import json as _json
 
@@ -112,11 +112,20 @@ def iso(dt=None):
 # ============================ AUTH ==========================================
 
 
+# Signed download links replace putting the session token in a URL (docs/specs/signed-urls.md, ADR-015).
+SIGNED_URL_SECRET = runtime_config.signed_url_secret()  # raises at startup in production if unset
+SIGNED_URL_TTL = runtime_config.signed_url_ttl()
+ALLOW_QUERY_TOKEN = runtime_config.allow_query_token()  # deprecated `?token=` auth
+SIGNED_LINK_INVALID = "This link has expired or is not valid. Please request a new one."
+
+
 async def get_current_user(authorization: Optional[str] = Header(None), token: Optional[str] = Query(None)) -> dict:
     bearer = None
     if authorization and authorization.lower().startswith("bearer "):
         bearer = authorization.split(" ", 1)[1].strip()
-    bearer = bearer or token
+    if not bearer and token and ALLOW_QUERY_TOKEN:
+        logger.warning("deprecated ?token= auth used; switch the client to signed links")  # never log the token
+        bearer = token
     if not bearer:
         raise HTTPException(status_code=401, detail="Not authenticated")
     session = await db.user_sessions.find_one({"session_token": bearer}, {"_id": 0})
@@ -1094,8 +1103,7 @@ async def edit_document(did: str, body: DocEditBody, user: dict = Depends(get_cu
     return await db.documents.find_one({"id": did}, {"_id": 0})
 
 
-@api.get("/documents/{did}/pdf")
-async def document_pdf(did: str, user: dict = Depends(get_current_user)):
+async def _pdf_response(did: str, user: dict) -> Response:
     d = await db.documents.find_one({"id": did, "owner_id": user["user_id"]}, {"_id": 0})
     if not d:
         raise HTTPException(status_code=404, detail="Document not found")
@@ -1105,8 +1113,32 @@ async def document_pdf(did: str, user: dict = Depends(get_current_user)):
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{d["title"]}.pdf"'},
+        headers={"Content-Disposition": f'inline; filename="{d["title"]}.pdf"', "Referrer-Policy": "no-referrer"},
     )
+
+
+@api.get("/documents/{did}/pdf")
+async def document_pdf(did: str, user: dict = Depends(get_current_user)):
+    return await _pdf_response(did, user)
+
+
+@api.post("/documents/{did}/pdf-link")
+async def document_pdf_link(did: str, user: dict = Depends(get_current_user)):
+    """Short-lived link to the PDF, so the client never puts the session token in a URL."""
+    if not await db.documents.find_one({"id": did, "owner_id": user["user_id"]}, {"_id": 1}):
+        raise HTTPException(status_code=404, detail="Document not found")
+    return _signed_link("document_pdf", f"documents/{did}/pdf", did, user["user_id"])
+
+
+@api.get("/signed/documents/{did}/pdf")
+async def signed_document_pdf(
+    did: str,
+    uid: Optional[str] = Query(None, max_length=64),
+    exp: Optional[int] = Query(None),
+    sig: Optional[str] = Query(None, max_length=64),
+):
+    user = await _user_from_signed_link("document_pdf", did, uid, exp, sig)
+    return await _pdf_response(did, user)
 
 
 def build_pdf(doc, patient, user) -> bytes:
@@ -1318,23 +1350,76 @@ async def upload_file(
     return rec
 
 
-@api.get("/files/{aid}")
-async def get_file(aid: str, user: dict = Depends(get_current_user)):
-    """Owner-only download. A file is served only if (a) the requesting doctor uploaded it,
-    (b) it is not deleted, and (c) any linked patient/encounter still belongs to that doctor.
-    Every other case returns the same 404 (no existence leak)."""
-    att = await db.attachments.find_one({"id": aid, "owner_id": user["user_id"], "deleted_at": None}, {"_id": 0})
+async def _owned_attachment(aid: str, user_id: str) -> Optional[dict]:
+    """A file is visible only if (a) the doctor uploaded it, (b) it is not deleted, and (c) any linked
+    patient/encounter still belongs to that doctor. Every other case is the same None (no existence leak)."""
+    att = await db.attachments.find_one({"id": aid, "owner_id": user_id, "deleted_at": None}, {"_id": 0})
     if att and att.get("patient_id"):
-        if not await db.patients.find_one({"id": att["patient_id"], "owner_id": user["user_id"]}, {"_id": 1}):
+        if not await db.patients.find_one({"id": att["patient_id"], "owner_id": user_id}, {"_id": 1}):
             att = None
     if att and att.get("encounter_id"):
-        if not await db.encounters.find_one({"id": att["encounter_id"], "owner_id": user["user_id"]}, {"_id": 1}):
+        if not await db.encounters.find_one({"id": att["encounter_id"], "owner_id": user_id}, {"_id": 1}):
             att = None
+    return att
+
+
+async def _file_response(aid: str, user: dict) -> Response:
+    att = await _owned_attachment(aid, user["user_id"])
     if not att:
         raise HTTPException(status_code=404, detail="File not found")
     content, ctype = await run_in_threadpool(get_object, att["storage_path"])
     await log_audit(user, "file_downloaded", att.get("patient_id"))
-    return Response(content=content, media_type=ctype, headers={"Cache-Control": "private, no-store"})
+    return Response(
+        content=content,
+        media_type=ctype,
+        headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"},
+    )
+
+
+@api.get("/files/{aid}")
+async def get_file(aid: str, user: dict = Depends(get_current_user)):
+    """Owner-only download (Bearer header)."""
+    return await _file_response(aid, user)
+
+
+@api.post("/files/{aid}/link")
+async def get_file_link(aid: str, user: dict = Depends(get_current_user)):
+    """Short-lived link to the file, so the client never puts the session token in a URL."""
+    if not await _owned_attachment(aid, user["user_id"]):
+        raise HTTPException(status_code=404, detail="File not found")
+    return _signed_link("file", f"files/{aid}", aid, user["user_id"])
+
+
+@api.get("/signed/files/{aid}")
+async def signed_file(
+    aid: str,
+    uid: Optional[str] = Query(None, max_length=64),
+    exp: Optional[int] = Query(None),
+    sig: Optional[str] = Query(None, max_length=64),
+):
+    user = await _user_from_signed_link("file", aid, uid, exp, sig)
+    return await _file_response(aid, user)
+
+
+def _signed_link(kind: str, resource_path: str, resource_id: str, user_id: str) -> dict:
+    query, exp = signed_urls.build_query(SIGNED_URL_SECRET, kind, resource_id, user_id, SIGNED_URL_TTL)
+    return {
+        "url": f"/api/signed/{resource_path}?{query}",
+        "expires_at": datetime.fromtimestamp(exp, timezone.utc).isoformat(),
+        "expires_in": SIGNED_URL_TTL,
+    }
+
+
+async def _user_from_signed_link(
+    kind: str, resource_id: str, uid: Optional[str], exp: Optional[int], sig: Optional[str]
+) -> dict:
+    """Verify the signature, then load the signing user. Every failure is the same 401 (no oracle)."""
+    if not uid or exp is None or not sig or not signed_urls.verify(SIGNED_URL_SECRET, kind, resource_id, uid, exp, sig):
+        raise HTTPException(status_code=401, detail=SIGNED_LINK_INVALID)
+    user = await db.users.find_one({"user_id": uid}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=401, detail=SIGNED_LINK_INVALID)
+    return user
 
 
 # ============================ DASHBOARD =====================================
