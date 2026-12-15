@@ -568,7 +568,7 @@ def build_knowledge_router(
                     },
                 )
                 ok.append(ch)
-            except (PHIViolation, PermissionError):
+            except PHIViolation, PermissionError:
                 skipped += 1
         embedded = 0
         for i in range(0, len(ok), 64):
