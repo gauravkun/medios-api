@@ -1,0 +1,28 @@
+[project]
+name = "medios-api"
+version = "0.1.0"
+description = "MediOS backend API (FastAPI + MongoDB)"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi==0.110.1",
+    "starlette==0.37.2",
+    "uvicorn==0.25.0",
+    "motor==3.3.1",
+    "pymongo==4.6.3",
+    "pydantic>=2.5",
+    "httpx==0.28.1",
+    "requests",
+    "python-dotenv",
+    "python-multipart",
+    "numpy",
+    "fastembed==0.9.1",
+    "pymupdf",
+    "python-docx",
+    "reportlab",
+]
+
+[dependency-groups]
+dev = ["pytest", "pytest-xdist"]
+
+[tool.uv]
+package = false
