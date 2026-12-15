@@ -8,7 +8,7 @@ RUN uv sync --locked --no-dev
 COPY . .
 RUN useradd --system --uid 10001 --no-create-home app && mkdir -p /app/.models && chown app /app/.models
 USER app
-ENV PATH="/opt/venv/bin:$PATH" PORT=8001
+ENV PATH="/opt/venv/bin:$PATH" PORT=8001 APP_ENV=production
 EXPOSE 8001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD python -c "import urllib.request,os,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:%s/api/health' % os.environ.get('PORT','8001'), timeout=3).status==200 else 1)"

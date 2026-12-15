@@ -16,11 +16,15 @@ from typing import List, Optional, Any, Dict
 
 import httpx
 import requests
+from contextlib import asynccontextmanager
+
 from pydantic import BaseModel
 
 from seed_data import get_complaint_docs, get_form_schemas, FORM_SCHEMAS, DEPARTMENTS, ENCOUNTER_TYPES
 import cardio_data
 import clinical
+from clinical import runtime_config
+from clinical.encounter_update import EncounterUpdate
 import json as _json
 
 ROOT_DIR = Path(__file__).parent
@@ -83,7 +87,17 @@ def get_object(path: str):
     return resp.content, resp.headers.get("Content-Type", "application/octet-stream")
 
 
-app = FastAPI(title="MediOS API")
+@asynccontextmanager
+async def lifespan(_app):
+    """Replaces the deprecated @app.on_event hooks; startup()/shutdown() are defined further down."""
+    await startup()
+    try:
+        yield
+    finally:
+        await shutdown()
+
+
+app = FastAPI(title="MediOS API", lifespan=lifespan)
 api = APIRouter(prefix="/api")
 
 
@@ -725,25 +739,11 @@ async def get_encounter(eid: str, user: dict = Depends(get_current_user)):
 
 
 @api.patch("/encounters/{eid}")
-async def update_encounter(eid: str, body: Dict[str, Any], user: dict = Depends(get_current_user)):
+async def update_encounter(eid: str, body: EncounterUpdate, user: dict = Depends(get_current_user)):
     e = await db.encounters.find_one({"id": eid, "owner_id": user["user_id"]}, {"_id": 0})
     if not e:
         raise HTTPException(status_code=404, detail="Encounter not found")
-    allowed = [
-        "complaints",
-        "history",
-        "vitals",
-        "examination",
-        "specialty",
-        "cardio",
-        "investigations",
-        "assessment",
-        "plan",
-        "status",
-        "department",
-        "encounter_type",
-    ]
-    updates = {k: v for k, v in body.items() if k in allowed}
+    updates = body.changes()
     updates["updated_at"] = iso()
     await db.encounters.update_one({"id": eid}, {"$set": updates})
     return await db.encounters.find_one({"id": eid}, {"_id": 0})
@@ -1564,7 +1564,6 @@ async def log_audit(user, action, patient_id=None):
 # ============================ STARTUP =======================================
 
 
-@app.on_event("startup")
 async def startup():
     try:
         await db.users.create_index("email", unique=True)
@@ -1622,7 +1621,15 @@ async def startup():
     except Exception as ex:
         logger.warning("storage init: %s", ex)
     try:
-        await seed_demo()
+        if runtime_config.demo_seed_enabled():
+            await seed_demo()
+        elif runtime_config.is_production():
+            # Remove a demo session a non-production boot may have left in this database.
+            removed = await db.user_sessions.delete_many({"session_token": DEMO_TOKEN})
+            if removed.deleted_count:
+                logger.warning("APP_ENV=production: removed the seeded demo session token")
+        else:
+            logger.info("demo seeding disabled (SEED_DEMO)")
     except Exception as ex:
         logger.warning("seed demo: %s", ex)
 
@@ -1714,7 +1721,6 @@ async def seed_demo():
         logger.info("Seeded demo patients")
 
 
-@app.on_event("shutdown")
 async def shutdown():
     client.close()
 
