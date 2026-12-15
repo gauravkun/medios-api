@@ -1,6 +1,6 @@
 # CLAUDE.md — Engineering rules for medios-api
 
-Applies to every human and AI contributor. Claude Code loads this file automatically; there is no separate AGENTS.md (DECISIONS ADR-012). Read `MEMORY.md` (context), `DECISIONS.md` (why things are as they are) and `WORKFLOWS.md` (how to do things) first. Verified external sources live in `references/`; cite them instead of memory when a rule is disputed.
+Applies to every human and AI contributor. Claude Code loads this file automatically; there is no separate AGENTS.md (DECISIONS ADR-012). Read `MEMORY.md` (context), `DECISIONS.md` (why things are as they are), `WORKFLOWS.md` (how to do things) and `TODO.md` (your local, gitignored backlog; keep it current) first. Verified external sources live in `references/`; cite them instead of memory when a rule is disputed.
 
 MediOS handles patient data. **Clinical safety and privacy outrank speed.** When a rule here conflicts with a deadline, the rule wins; record any exception in `DECISIONS.md`.
 

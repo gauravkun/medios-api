@@ -10,3 +10,4 @@ __pycache__/
 htmlcov/
 .code-review-graph/
 .claude/settings.json.bak
+TODO.md
