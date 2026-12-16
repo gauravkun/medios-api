@@ -18,12 +18,26 @@ import httpx
 import requests
 from contextlib import asynccontextmanager
 
-from pydantic import BaseModel
-
 from seed_data import get_complaint_docs, get_form_schemas, FORM_SCHEMAS, DEPARTMENTS, ENCOUNTER_TYPES
 import cardio_data
 import clinical
 from clinical import runtime_config, signed_urls
+from clinical.request_bodies import (
+    ConfirmMedsBody,
+    CustomComplaintBody,
+    DocEditBody,
+    EcgAnalyzeBody,
+    EcgReviewBody,
+    EcgStructuredBody,
+    EncounterBody,
+    ExtractBody,
+    FavouriteBody,
+    FavouriteOrderBody,
+    GenerateBody,
+    PatientBody,
+    ProfileBody,
+    SessionBody,
+)
 from clinical.encounter_update import EncounterUpdate
 import json as _json
 
@@ -140,10 +154,6 @@ async def get_current_user(authorization: Optional[str] = Header(None)) -> dict:
     return user
 
 
-class SessionBody(BaseModel):
-    session_id: str
-
-
 @api.post("/auth/session")
 async def auth_session(body: SessionBody):
     async with httpx.AsyncClient(timeout=30) as hc:
@@ -202,15 +212,6 @@ async def auth_logout(user: dict = Depends(get_current_user), authorization: Opt
         tok = authorization.split(" ", 1)[1].strip()
         await db.user_sessions.delete_one({"session_token": tok})
     return {"ok": True}
-
-
-class ProfileBody(BaseModel):
-    name: Optional[str] = None
-    specialization: Optional[str] = None
-    registration_number: Optional[str] = None
-    clinic: Optional[str] = None
-    documentation_style: Optional[str] = None
-    onboarded: Optional[bool] = None
 
 
 @api.patch("/profile")
@@ -279,12 +280,6 @@ def _parse_json(raw: str):
             except Exception:
                 return None
     return None
-
-
-class EcgAnalyzeBody(BaseModel):
-    attachment_id: str
-    encounter_id: Optional[str] = None
-    patient_id: str
 
 
 @api.post("/ecg/analyze")
@@ -398,11 +393,6 @@ async def ecg_compare(eid: str, user: dict = Depends(get_current_user)):
     return parsed
 
 
-class EcgReviewBody(BaseModel):
-    clinician_interpretation: str
-    review_status: str  # CLINICIAN_CONFIRMED | CLINICIAN_EDITED | CLINICIAN_REJECTED
-
-
 @api.patch("/ecg/{eid}/review")
 async def ecg_review(eid: str, body: EcgReviewBody, user: dict = Depends(get_current_user)):
     s = await db.ecg_studies.find_one({"id": eid, "owner_id": user["user_id"]}, {"_id": 0})
@@ -422,19 +412,6 @@ async def ecg_review(eid: str, body: EcgReviewBody, user: dict = Depends(get_cur
     )
     await log_audit(user, "ecg_reviewed", s.get("patient_id"))
     return await db.ecg_studies.find_one({"id": eid}, {"_id": 0})
-
-
-class EcgStructuredBody(BaseModel):
-    rate_bpm: Optional[float] = None
-    rhythm: Optional[str] = None
-    regularity: Optional[str] = None
-    axis: Optional[str] = None
-    pr_ms: Optional[float] = None
-    qrs_ms: Optional[float] = None
-    qtc_ms: Optional[float] = None
-    st_grid: Optional[Dict[str, str]] = None  # {lead: "STE"|"STD"|"TINV"|"ISO"}
-    conduction: Optional[str] = None
-    impression: Optional[str] = None
 
 
 @api.patch("/ecg/{eid}/structured")
@@ -477,10 +454,6 @@ async def list_complaints(
     return docs
 
 
-class FavouriteBody(BaseModel):
-    complaint_id: str
-
-
 @api.get("/complaints/favourites")
 async def get_favourite_complaints(user: dict = Depends(get_current_user)):
     rec = await db.user_prefs.find_one({"user_id": user["user_id"]}, {"_id": 0})
@@ -497,10 +470,6 @@ async def toggle_favourite_complaint(body: FavouriteBody, user: dict = Depends(g
         favs = favs + [body.complaint_id]
     await db.user_prefs.update_one({"user_id": user["user_id"]}, {"$set": {"favourite_complaints": favs}}, upsert=True)
     return {"complaint_ids": favs}
-
-
-class FavouriteOrderBody(BaseModel):
-    complaint_ids: List[str]
 
 
 @api.put("/complaints/favourites/order")
@@ -520,12 +489,6 @@ async def reorder_favourite_complaints(body: FavouriteOrderBody, user: dict = De
         {"user_id": user["user_id"]}, {"$set": {"favourite_complaints": ordered}}, upsert=True
     )
     return {"complaint_ids": ordered}
-
-
-class CustomComplaintBody(BaseModel):
-    display_name: str
-    department: str = "General Medicine"
-    category: str = "Custom"
 
 
 @api.post("/complaints/custom")
@@ -553,24 +516,6 @@ async def create_custom_complaint(body: CustomComplaintBody, user: dict = Depend
 
 
 # ============================ PATIENTS ======================================
-
-
-class PatientBody(BaseModel):
-    first_name: str
-    middle_name: Optional[str] = None
-    last_name: Optional[str] = None
-    date_of_birth: Optional[str] = None
-    age: Optional[int] = None
-    sex: Optional[str] = None
-    phone: Optional[str] = None
-    email: Optional[str] = None
-    address: Optional[str] = None
-    blood_group: Optional[str] = None
-    allergies: Optional[List[str]] = None
-    height: Optional[float] = None
-    weight: Optional[float] = None
-    emergency_contact: Optional[str] = None
-    mrn: Optional[str] = None
 
 
 @api.get("/patients")
@@ -691,13 +636,6 @@ async def update_patient(pid: str, body: PatientBody, user: dict = Depends(get_c
 
 
 # ============================ ENCOUNTERS ====================================
-
-
-class EncounterBody(BaseModel):
-    patient_id: str
-    department: Optional[str] = "General Medicine"
-    encounter_type: Optional[str] = "OPD"
-    encounter_date: Optional[str] = None
 
 
 @api.post("/encounters")
@@ -880,11 +818,6 @@ def deterministic_chief_complaints(encounter) -> str:
         name = c.get("display_name", "")
         lines.append(f"{i}. {name} for {dur}." if dur else f"{i}. {name}.")
     return "\n".join(lines) if lines else "No chief complaints documented."
-
-
-class GenerateBody(BaseModel):
-    encounter_id: str
-    doc_type: str
 
 
 DOC_TITLES = {
@@ -1081,11 +1014,6 @@ async def get_document(did: str, user: dict = Depends(get_current_user)):
     return d
 
 
-class DocEditBody(BaseModel):
-    content: str
-    title: Optional[str] = None
-
-
 @api.patch("/documents/{did}")
 async def edit_document(did: str, body: DocEditBody, user: dict = Depends(get_current_user)):
     d = await db.documents.find_one({"id": did, "owner_id": user["user_id"]}, {"_id": 0})
@@ -1237,10 +1165,6 @@ OCR_SYSTEM = (
 )
 
 
-class ExtractBody(BaseModel):
-    attachment_id: str
-
-
 @api.post("/medications/extract")
 async def extract_medications(body: ExtractBody, user: dict = Depends(get_current_user)):
     att = await db.attachments.find_one({"id": body.attachment_id, "owner_id": user["user_id"]}, {"_id": 0})
@@ -1271,12 +1195,6 @@ async def extract_medications(body: ExtractBody, user: dict = Depends(get_curren
     return {"medications": meds, "raw": raw}
 
 
-class ConfirmMedsBody(BaseModel):
-    patient_id: str
-    encounter_id: Optional[str] = None
-    medications: List[Dict[str, Any]]
-
-
 @api.post("/medications/confirm")
 async def confirm_medications(body: ConfirmMedsBody, user: dict = Depends(get_current_user)):
     saved = []
@@ -1286,14 +1204,14 @@ async def confirm_medications(body: ConfirmMedsBody, user: dict = Depends(get_cu
             "owner_id": user["user_id"],
             "patient_id": body.patient_id,
             "encounter_id": body.encounter_id,
-            "generic_name": m.get("generic_name"),
-            "brand_name": m.get("brand_name"),
-            "strength": m.get("strength"),
-            "route": m.get("route"),
-            "frequency": m.get("frequency"),
-            "duration": m.get("duration"),
-            "indication": m.get("indication"),
-            "source": m.get("source", "DOCTOR"),
+            "generic_name": m.generic_name,
+            "brand_name": m.brand_name,
+            "strength": m.strength,
+            "route": m.route,
+            "frequency": m.frequency,
+            "duration": m.duration,
+            "indication": m.indication,
+            "source": m.source or "DOCTOR",
             "deleted_at": None,
             "created_at": iso(),
         }
