@@ -3,7 +3,7 @@ from fastapi.responses import Response
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
-from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import AsyncMongoClient
 import os
 import io
 import uuid
@@ -48,7 +48,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(level
 logger = logging.getLogger("medios")
 
 mongo_url = os.environ["MONGO_URL"]
-client = AsyncIOMotorClient(mongo_url)
+client = AsyncMongoClient(mongo_url)
 db = client[os.environ["DB_NAME"]]
 
 EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY")
@@ -1721,7 +1721,7 @@ async def seed_demo():
 
 
 async def shutdown():
-    client.close()
+    await client.close()  # coroutine in PyMongo Async (Motor's was sync)
 
 
 from clinical.encounter_api import build_router as _build_clinical_router  # noqa: E402

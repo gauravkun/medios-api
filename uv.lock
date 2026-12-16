@@ -776,7 +776,6 @@ dependencies = [
     { name = "fastapi" },
     { name = "fastembed" },
     { name = "httpx" },
-    { name = "motor" },
     { name = "numpy" },
     { name = "pydantic" },
     { name = "pymongo" },
@@ -807,7 +806,6 @@ requires-dist = [
     { name = "fastapi", specifier = "==0.168.1" },
     { name = "fastembed", specifier = "==0.9.1" },
     { name = "httpx", specifier = "==0.28.1" },
-    { name = "motor", specifier = ">=3.7.1" },
     { name = "numpy" },
     { name = "pydantic", specifier = ">=2.5" },
     { name = "pymongo", specifier = ">=4.18.3" },
@@ -921,18 +919,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/ee/57/a30a342b0134118b50953adcf9df0ef1e1327d50d771f64d412a33bad9a8/mmh3-5.3.2-cp315-cp315t-win32.whl", hash = "sha256:7872845fcf1ebf81bda8b288c4fb6cbb4d18104692e7ab649800029b64d3cf0e", size = 41509, upload-time = "2026-12-03T12:12:21.731Z" },
     { url = "https://files.pythonhosted.org/packages/9d/63/a6e2353b1910b92c26072c424cda370d283894c2608f9ab2448b0a37a5c6/mmh3-5.3.2-cp315-cp315t-win_amd64.whl", hash = "sha256:5a1b4944cc7eca2090fcda0e3dc87d1b8896daa0fb5a387c5a9c2ac49db1815c", size = 42939, upload-time = "2026-12-03T12:12:22.849Z" },
     { url = "https://files.pythonhosted.org/packages/7c/a4/9f83ecc15f89f35896d2a9f78d3a444b4186422b0d94015aadbb93361f7e/mmh3-5.3.2-cp315-cp315t-win_arm64.whl", hash = "sha256:ba55c716b0d41a9eb7f58b46ca5bbbdde26415d91a9d7179bf5fcdd387cf298a", size = 41894, upload-time = "2026-12-03T12:12:24.09Z" },
-]
-
-[[package]]
-name = "motor"
-version = "3.7.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "pymongo" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/93/ae/96b88362d6a84cb372f7977750ac2a8aed7b2053eed260615df08d5c84f4/motor-3.7.1.tar.gz", hash = "sha256:27b4d46625c87928f331a6ca9d7c51c2f518ba0e270939d395bc1ddc89d64526", size = 280997, upload-time = "2025-05-14T18:56:33.653Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/01/9a/35e053d4f442addf751ed20e0e922476508ee580786546d699b0567c4c67/motor-3.7.1-py3-none-any.whl", hash = "sha256:8a63b9049e38eeeb56b4fdd57c3312a6d1f25d01db717fe7d82222393c410298", size = 74996, upload-time = "2025-05-14T18:56:31.665Z" },
 ]
 
 [[package]]

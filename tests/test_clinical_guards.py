@@ -2,6 +2,7 @@
 Runs against an isolated throwaway database (<DB_NAME>_guardtest) — never touches app data.
 Run: cd medios-api && python -m pytest tests/test_clinical_guards.py -q
 """
+
 import asyncio
 import os
 import sys
@@ -9,7 +10,7 @@ import uuid
 
 import pytest
 from dotenv import load_dotenv
-from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import AsyncMongoClient
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"))
@@ -26,7 +27,7 @@ def run(coro_fn):
     test_db = f"{TEST_DB}_{uuid.uuid4().hex[:8]}"  # unique per test: safe under parallel workers
 
     async def wrapper():
-        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        client = AsyncMongoClient(os.environ["MONGO_URL"])
         db = client[test_db]
         try:
             await migrations.apply(db)
@@ -35,7 +36,8 @@ def run(coro_fn):
             return await coro_fn(db)
         finally:
             await client.drop_database(test_db)
-            client.close()
+            await client.close()
+
     return asyncio.run(wrapper())
 
 
@@ -44,8 +46,9 @@ def test_collection_count_is_33_data_plus_1_bookkeeping():
     assert len(schema.DATA_COLLECTIONS) == 35
     assert len(schema.ALL_COLLECTIONS) == 36
     assert schema.CLINICAL_MIGRATIONS not in schema.DATA_COLLECTIONS
-    assert set(schema.TENANT_COLLECTIONS) | set(schema.KNOWLEDGE_COLLECTIONS) | {schema.AUDIT_EVENTS} \
-        == set(schema.DATA_COLLECTIONS)
+    assert set(schema.TENANT_COLLECTIONS) | set(schema.KNOWLEDGE_COLLECTIONS) | {schema.AUDIT_EVENTS} == set(
+        schema.DATA_COLLECTIONS
+    )
     assert not set(schema.TENANT_COLLECTIONS) & set(schema.KNOWLEDGE_COLLECTIONS)
     assert not set(schema.REUSED) & set(schema.ALL_COLLECTIONS)
 
@@ -63,6 +66,7 @@ def test_rollback_keeps_bookkeeping_and_reapply_creates_33():
         print("reapply created", len(res["collections_created"]))
         assert (await migrations.status(db))["all_present"]
         assert await db.patients.count_documents({}) == 2  # reused data untouched
+
     run(t)
 
 
@@ -82,6 +86,7 @@ def test_references_enforced():
         assert await integrity.scan_orphans(db) == []
         await db[schema.ENCOUNTER_FINDINGS].insert_one({"id": "orph", "encounter_id": "ghost"})  # raw bypass
         assert any(o["id"] == "orph" for o in await integrity.scan_orphans(db))
+
     run(t)
 
 
@@ -108,6 +113,7 @@ def test_tenant_isolation_reads_and_writes():
         with pytest.raises(AccessDenied):
             await ra.find("patients")  # non-clinical collections not reachable
         assert await db[schema.AUDIT_EVENTS].count_documents({"actor_id": "doc_A"}) >= 2
+
     run(t)
 
 
@@ -123,23 +129,36 @@ def test_immutability_and_knowledge_permissions():
         admin = ClinicalRepo(db, {"user_id": "admin"}, is_admin=True)
         await admin.insert(schema.DISEASES, {"key": "acs", "name": "Acute coronary syndrome"})
         assert len(await ra.find(schema.DISEASES)) == 1  # readable by all doctors
+
     run(t)
 
 
 # ---------- 4. PHI enforcement ----------
-@pytest.mark.parametrize("text", [
-    "Contact john.doe@mail.com", "Call +91 98765 43210", "SSN 123-45-6789",
-    "Aadhaar 1234 5678 9012", "MRN: AB12345", "DOB 1980", "seen on 12/03/2024",
-    "Patient name: Smith",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Contact john.doe@mail.com",
+        "Call +91 98765 43210",
+        "SSN 123-45-6789",
+        "Aadhaar 1234 5678 9012",
+        "MRN: AB12345",
+        "DOB 1980",
+        "seen on 12/03/2024",
+        "Patient name: Smith",
+    ],
+)
 def test_phi_patterns_detected(text):
     assert phi_guard.scan_text(text)
 
 
 def test_clean_guideline_text_passes():
-    assert phi_guard.scan_text(
-        "In suspected ACS obtain a 12-lead ECG within 10 minutes; give aspirin 300 mg unless "
-        "contraindicated (ESC 2023 guideline, class I).") == []
+    assert (
+        phi_guard.scan_text(
+            "In suspected ACS obtain a 12-lead ECG within 10 minutes; give aspirin 300 mg unless "
+            "contraindicated (ESC 2023 guideline, class I)."
+        )
+        == []
+    )
 
 
 def test_phi_blocked_on_ingestion_and_embedding():
@@ -148,13 +167,19 @@ def test_phi_blocked_on_ingestion_and_embedding():
         src = await admin.insert(schema.EVIDENCE_SOURCES, {"key": "esc_acs_2023", "title": "ESC ACS 2023"})
         doc = await admin.insert(schema.KNOWLEDGE_DOCUMENTS, {"source_id": src["id"], "title": "ACS"})
         with pytest.raises(phi_guard.PHIViolation):  # real stored patient name
-            await admin.insert(schema.KNOWLEDGE_CHUNKS, {"document_id": doc["id"], "source_id": src["id"],
-                                                         "text": "Case: Ramesh presented with chest pain"})
+            await admin.insert(
+                schema.KNOWLEDGE_CHUNKS,
+                {"document_id": doc["id"], "source_id": src["id"], "text": "Case: Ramesh presented with chest pain"},
+            )
         with pytest.raises(phi_guard.PHIViolation):  # patient key on a knowledge doc
-            await admin.insert(schema.KNOWLEDGE_CHUNKS, {"document_id": doc["id"], "source_id": src["id"],
-                                                         "text": "ok", "patient_id": "pA"})
-        clean = await admin.insert(schema.KNOWLEDGE_CHUNKS, {"document_id": doc["id"], "source_id": src["id"],
-                                                             "text": "Give aspirin 300 mg in suspected ACS."})
+            await admin.insert(
+                schema.KNOWLEDGE_CHUNKS,
+                {"document_id": doc["id"], "source_id": src["id"], "text": "ok", "patient_id": "pA"},
+            )
+        clean = await admin.insert(
+            schema.KNOWLEDGE_CHUNKS,
+            {"document_id": doc["id"], "source_id": src["id"], "text": "Give aspirin 300 mg in suspected ACS."},
+        )
         with pytest.raises(phi_guard.PHIViolation):  # PHI injected via update
             await admin.update(schema.KNOWLEDGE_CHUNKS, clean["id"], {"text": "MRN: X9981 follow up"})
         with pytest.raises(PermissionError):  # parent not approved yet
@@ -163,4 +188,5 @@ def test_phi_blocked_on_ingestion_and_embedding():
         await phi_guard.embedding_gate(db, clean)  # passes now
         with pytest.raises(phi_guard.PHIViolation):
             await phi_guard.embedding_gate(db, {**clean, "text": "Priya Sharma, 45F"})
+
     run(t)

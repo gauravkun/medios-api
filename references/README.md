@@ -14,4 +14,4 @@ Every note here was written only from official pages fetched on **2026-12-16** (
 - **HIPAA Security Rule** (hhs.gov returned HTTP 403 to automated fetches) — fetch manually or via a browser, then add `hipaa-security-rule.md`.
 - **SOLID principles** (original source unreachable) — CLAUDE.md §4 states the principles in repo terms; the source is unverified.
 - Unfetched detail noted inside notes: FastAPI `yield` dependencies, async tests, bearer/JWT tutorials; MongoDB operator-injection guidance; bandit exit codes; OWASP LLM Top 10 *2026* list (page links it; 2025 edition is what was read).
-- Motor docs state the library is deprecated (see MEMORY.md gap 8).
+- Motor docs state the library is deprecated; the repo migrated to the PyMongo Async API (ADR-019). `motor-pymongo.md` is kept for the deprecation facts and the injection notes.
