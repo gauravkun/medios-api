@@ -5,7 +5,7 @@ description = "MediOS backend API (FastAPI + MongoDB)"
 requires-python = ">=3.14"
 dependencies = [
     "fastapi==0.168.1",
-    "starlette>=1.3.1",  # floor = first release with all known fixes (see security/audit-baseline.txt history)
+    "starlette>=1.3.1",  # floor = first release with all known fixes (ADR-013)
     "uvicorn>=0.34",
     "pymongo>=4.18.3",
     "pydantic>=2.5",
