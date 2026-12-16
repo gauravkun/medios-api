@@ -32,17 +32,17 @@ New flow: the client calls an authenticated endpoint (Bearer header) to obtain a
 2. A valid link returns the resource; the same link after expiry returns 401.
 3. Changing `aid`, `uid`, `exp` or `sig`, or using a file link on the PDF route (kind swap), returns 401.
 4. A signature made with another secret is rejected; comparison is constant time.
-5. `?token=<session_token>` no longer authenticates when `APP_ENV=production` (default) and is allowed only with `ALLOW_QUERY_TOKEN=1` (default on in development, logged as deprecated without the token value).
+5. `?token=<session_token>` never authenticates, in any environment: the query parameter no longer exists on `get_current_user`, and no setting brings it back.
 6. In production the app refuses to start without `SIGNED_URL_SECRET` (at least 32 characters).
 7. Unit tests cover the signing module; integration tests cover the endpoints.
 
 ## Design (Architect)
 - **Module:** `clinical/signed_urls.py` — pure functions `sign`, `build_query`, `verify` (HMAC-SHA256, `hmac.compare_digest`, base64url, upper bound on `exp`). No I/O, unit-testable.
-- **Config:** `clinical/runtime_config.py` — `SIGNED_URL_SECRET` (required in production, ≥32 chars; dev falls back to a random per-process secret, so dev links die on restart, which is fine for a 2-minute link), `SIGNED_URL_TTL_SECONDS` (default 120, clamped 10–900), `ALLOW_QUERY_TOKEN`.
+- **Config:** `clinical/runtime_config.py` — `SIGNED_URL_SECRET` (required in production, ≥32 chars; dev falls back to a random per-process secret, so dev links die on restart, which is fine for a 2-minute link), `SIGNED_URL_TTL_SECONDS` (default 120, clamped 10–900).
 - **Routes:** `server.py` keeps the existing handlers; the bodies move into shared helpers (`_file_response`, `_pdf_response`) used by both the Bearer route and the signed route, so ownership rules cannot drift apart.
 - **No new storage:** stateless HMAC means no revocation list; the short TTL is the control. Multi-worker safe because the secret is shared through the environment.
 - **Threat model:** replay within the TTL (accepted: 2 minutes, one resource, no-store); secret leak (rotate `SIGNED_URL_SECRET`, all links die; sessions unaffected); token in logs (the session token no longer travels in URLs); enumeration (uniform 401/404 messages); timing (constant-time compare).
-- **Frontend migration (`medios-app`):** replace `…?token=` URLs with a call to the link endpoint, then open `url`. While migrating, set `ALLOW_QUERY_TOKEN=1`; then remove the flag (tracked in `TODO.md`).
+- **Frontend migration (`medios-app`):** replace every `…?token=` URL with a call to the link endpoint, then open `url`. There is no server-side fallback: until the frontend switches, those URLs return 401 in every environment.
 - **Decision record:** ADR-015.
 
 ## QA report (QA)

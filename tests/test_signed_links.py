@@ -106,3 +106,9 @@ def test_missing_parameters_are_rejected(doc):
 
 def test_file_link_for_unknown_file_is_404(other_headers):
     assert requests.post(f"{BASE_URL}/api/files/nope/link", headers=other_headers, timeout=30).status_code == 404
+
+
+def test_session_token_in_the_url_no_longer_authenticates():
+    token = AUTH["Authorization"].split(" ", 1)[1]
+    assert requests.get(f"{BASE_URL}/api/auth/me?token={token}", timeout=30).status_code == 401
+    assert requests.get(f"{BASE_URL}/api/auth/me", headers=AUTH, timeout=30).status_code == 200

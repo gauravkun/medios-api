@@ -58,12 +58,3 @@ def signed_url_ttl(env: Mapping[str, str] | None = None) -> int:
     except ValueError:
         value = 120
     return max(10, min(value, 900))
-
-
-def allow_query_token(env: Mapping[str, str] | None = None) -> bool:
-    """Legacy `?token=<session token>` auth. Deprecated: off in production unless explicitly enabled."""
-    source = os.environ if env is None else env
-    flag = (source.get("ALLOW_QUERY_TOKEN") or "").strip().lower()
-    if flag:
-        return flag not in _FALSE
-    return not is_production(source)

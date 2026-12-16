@@ -89,16 +89,3 @@ def test_dev_secret_is_random_per_call_and_long_enough():
 def test_ttl_setting_is_clamped(raw, expected):
     env = {} if raw is None else {"SIGNED_URL_TTL_SECONDS": raw}
     assert rc.signed_url_ttl(env) == expected
-
-
-@pytest.mark.parametrize(
-    "env,expected",
-    [
-        ({}, True),
-        ({"APP_ENV": "production"}, False),
-        ({"APP_ENV": "production", "ALLOW_QUERY_TOKEN": "1"}, True),
-        ({"ALLOW_QUERY_TOKEN": "0"}, False),
-    ],
-)
-def test_query_token_is_off_in_production_unless_explicit(env, expected):
-    assert rc.allow_query_token(env) is expected

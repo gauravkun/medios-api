@@ -115,17 +115,13 @@ def iso(dt=None):
 # Signed download links replace putting the session token in a URL (docs/specs/signed-urls.md, ADR-015).
 SIGNED_URL_SECRET = runtime_config.signed_url_secret()  # raises at startup in production if unset
 SIGNED_URL_TTL = runtime_config.signed_url_ttl()
-ALLOW_QUERY_TOKEN = runtime_config.allow_query_token()  # deprecated `?token=` auth
 SIGNED_LINK_INVALID = "This link has expired or is not valid. Please request a new one."
 
 
-async def get_current_user(authorization: Optional[str] = Header(None), token: Optional[str] = Query(None)) -> dict:
+async def get_current_user(authorization: Optional[str] = Header(None)) -> dict:
     bearer = None
     if authorization and authorization.lower().startswith("bearer "):
         bearer = authorization.split(" ", 1)[1].strip()
-    if not bearer and token and ALLOW_QUERY_TOKEN:
-        logger.warning("deprecated ?token= auth used; switch the client to signed links")  # never log the token
-        bearer = token
     if not bearer:
         raise HTTPException(status_code=401, detail="Not authenticated")
     session = await db.user_sessions.find_one({"session_token": bearer}, {"_id": 0})
