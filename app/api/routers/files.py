@@ -3,7 +3,6 @@
 import uuid
 from typing import Optional
 
-import requests
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
@@ -14,7 +13,7 @@ from app.core.config import APP_NAME
 from app.core.database import db
 from app.services.audit import log_audit
 from app.services.signed_links import signed_link, user_from_signed_link
-from app.services.storage import get_object, put_object
+from app.services.storage import StorageError, get_object, put_object
 
 router = APIRouter()
 
@@ -35,10 +34,7 @@ async def upload_file(
     ct = file.content_type or "application/octet-stream"
     try:
         result = await run_in_threadpool(put_object, path, data, ct)
-    except requests.HTTPError as ex:
-        code = ex.response.status_code if ex.response is not None else 500
-        if code == 402:
-            raise HTTPException(status_code=402, detail="Storage limit reached.") from ex
+    except StorageError as ex:
         raise HTTPException(status_code=502, detail="Upload failed") from ex
     rec = {
         "id": aid,

@@ -79,7 +79,7 @@ Review checklist (QA blocks release on any unchecked, applicable item):
 - **Improper inventory management** — all routes live under `/api`, versioned when breaking; routes documented through the OpenAPI schema.
 - **LLM-specific** — prompt-injection assumptions (documents are untrusted), no PHI in prompts to external models without the `phi_guard` path, AI output is a draft, never auto-committed as knowledge.
 - **Logging & monitoring** — security events (auth failures, admin actions, PHI access) go to `audit_logs`/`audit_events` without clinical content.
-- **Supply chain** — locked deps, `pip-audit`, no unvetted packages, `emergentintegrations` installed only from the documented index.
+- **Supply chain** — locked deps, `pip-audit`, no unvetted packages, AI provider access only through `app/services/ai.py` (`anthropic` SDK, key from `ANTHROPIC_API_KEY`).
 
 ## 6. Accessibility standard
 

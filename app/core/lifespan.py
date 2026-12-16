@@ -2,15 +2,12 @@
 
 from contextlib import asynccontextmanager
 
-from starlette.concurrency import run_in_threadpool
-
 from app import clinical
 from app.core import runtime_config
 from app.core.config import logger
 from app.core.database import client, db
 from app.data.seed_data import get_complaint_docs
 from app.services.demo_seed import DEMO_TOKEN, seed_demo
-from app.services.storage import init_storage
 
 
 async def startup():
@@ -65,10 +62,6 @@ async def startup():
             logger.info("Seeded %d complaints", len(docs))
     except Exception as ex:
         logger.warning("seed complaints: %s", ex)
-    try:
-        await run_in_threadpool(init_storage)
-    except Exception as ex:
-        logger.warning("storage init: %s", ex)
     try:
         if runtime_config.demo_seed_enabled():
             await seed_demo()

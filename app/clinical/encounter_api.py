@@ -22,6 +22,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from pymongo.errors import DuplicateKeyError
 
+from app.core.config import LLM_MODEL
+
 from . import schema, pulse_bp, pulse_bp_edu
 from .access import ClinicalRepo, AccessDenied
 from .engines import HistoryAndChecklistEngine
@@ -1162,7 +1164,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
                     "hpi_ai_text": ai_text,
                     "ai_generated": bool(ai_text),
                     "ai_label": "AI-generated draft — verify against the structured responses" if ai_text else None,
-                    "ai_model": "claude-sonnet-4-6" if ai_text else None,
+                    "ai_model": LLM_MODEL if ai_text else None,
                     "ai_review_flags": flags,
                     "ai_error": ai_err,
                     "clinician_text": None,

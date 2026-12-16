@@ -18,6 +18,8 @@ dependencies = [
     "pymupdf",
     "python-docx",
     "reportlab",
+    "anthropic>=2.21.0",
+    "google-auth>=2.63.7",
 ]
 
 [dependency-groups]

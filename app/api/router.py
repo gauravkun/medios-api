@@ -1,6 +1,8 @@
 """Assembles every route under `/api`. Registration order matters for overlapping paths: the app's own
 routers first, then the clinical routers (built with injected dependencies, see CLAUDE.md §4)."""
 
+from functools import partial
+
 from fastapi import APIRouter
 
 from app.api.routers import (
@@ -21,7 +23,7 @@ from app.clinical.encounter_api import build_router as build_encounter_router
 from app.clinical.guideline_api import build_guideline_router
 from app.clinical.knowledge_api import build_knowledge_router
 from app.clinical.knowledge_ingest import make_ocr
-from app.core.config import EMERGENT_LLM_KEY
+from app.core.config import ANTHROPIC_API_KEY, OCR_MODEL
 from app.core.database import db
 from app.core.security import get_current_user, is_admin
 from app.services.ai import ai_generate
@@ -48,7 +50,12 @@ def build_api_router() -> APIRouter:
 
     api.include_router(build_encounter_router(db, get_current_user, is_admin, ai_generate))
     knowledge = build_knowledge_router(
-        db, get_current_user, is_admin, put_object, get_object, make_ocr(EMERGENT_LLM_KEY) if EMERGENT_LLM_KEY else None
+        db,
+        get_current_user,
+        is_admin,
+        put_object,
+        get_object,
+        make_ocr(partial(ai_generate, model=OCR_MODEL)) if ANTHROPIC_API_KEY else None,
     )
     api.include_router(knowledge)
     api.include_router(

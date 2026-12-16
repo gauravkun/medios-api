@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import CurrentUser
 from app.core.clock import iso
+from app.core.config import LLM_MODEL
 from app.core.database import db
 from app.data import cardio_data
 from app.schemas.request_bodies import EcgAnalyzeBody, EcgReviewBody, EcgStructuredBody
@@ -79,11 +80,11 @@ async def ecg_analyze(body: EcgAnalyzeBody, user: CurrentUser):
         "clinician_interpretation": None,
         "clinician_structured": None,
         "review_status": "CLINICIAN_REVIEW_PENDING",
-        "model": "claude-sonnet-4-6",
+        "model": LLM_MODEL,
         "analysis_version": "2.0-consensus",
         "provenance": {
             "generated_by": "AI_ECG_ANALYSIS",
-            "model": "claude-sonnet-4-6",
+            "model": LLM_MODEL,
             "passes": consensus.get("passes", 0),
         },
         "deleted_at": None,

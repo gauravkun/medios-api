@@ -293,16 +293,11 @@ OCR_SYSTEM = (
 )
 
 
-def make_ocr(api_key: str) -> Callable:
-    async def ocr(png_b64: str) -> str:
-        from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
+def make_ocr(generate: Callable) -> Callable:
+    """`generate` is the app's `ai_generate` already bound to the OCR model (see app/api/router.py)."""
 
-        chat = LlmChat(api_key=api_key, session_id=f"ocr-{uuid.uuid4().hex[:8]}", system_message=OCR_SYSTEM).with_model(
-            "gemini", "gemini-3-flash-preview"
-        )
-        resp = await chat.send_message(
-            UserMessage(text="Transcribe this page.", file_contents=[ImageContent(image_base64=png_b64)])
-        )
+    async def ocr(png_b64: str) -> str:
+        resp = await generate(OCR_SYSTEM, "Transcribe this page.", image_b64=png_b64)
         return resp if isinstance(resp, str) else str(resp)
 
     return ocr

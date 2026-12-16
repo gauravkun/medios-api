@@ -21,8 +21,15 @@ logger = logging.getLogger("medios")
 MONGO_URL = os.environ["MONGO_URL"]
 DB_NAME = os.environ["DB_NAME"]
 
-EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY")
-EMERGENT_AUTH_BASE = "https://demobackend.emergentagent.com/auth/v1/env"
+# AI provider (ADR-022). Models are env-driven so a weak result can be fixed
+# by switching to a larger model without a code change. ANTHROPIC_API_KEY unset -> AI routes answer 503.
+ANTHROPIC_API_KEY = (os.environ.get("ANTHROPIC_API_KEY") or "").strip() or None
+LLM_MODEL = os.environ.get("LLM_MODEL", "claude-haiku-5-5")
+OCR_MODEL = os.environ.get("OCR_MODEL", LLM_MODEL)
+LLM_MAX_TOKENS = int(os.environ.get("LLM_MAX_TOKENS", "4096"))
+
+# Google sign-in: comma list of OAuth client ids (web, iOS, Android) whose ID tokens we accept.
+GOOGLE_CLIENT_IDS = [c.strip() for c in os.environ.get("GOOGLE_CLIENT_ID", "").split(",") if c.strip()]
 
 # Admin whitelist comes ONLY from configuration (ADMIN_EMAILS env var, comma-separated).
 # Whitelisted emails get role=admin on login and can open the admin dashboard.
@@ -30,9 +37,6 @@ ADMIN_EMAILS = {e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", "").sp
 if not ADMIN_EMAILS:
     logger.warning("ADMIN_EMAILS not configured — only users with role=admin have admin access")
 
-# Object storage (Emergent integration proxy)
-STORAGE_BASE = (os.environ.get("INTEGRATION_PROXY_URL") or "").strip() or "https://integrations.emergentagent.com"
-STORAGE_URL = STORAGE_BASE.rstrip("/") + "/objstore/api/v1/storage"
 APP_NAME = "medios"
 
 # Signed download links replace putting the session token in a URL (docs/specs/signed-urls.md, ADR-015).
@@ -43,11 +47,12 @@ SIGNED_LINK_INVALID = "This link has expired or is not valid. Please request a n
 # Request-size limit for JSON clinical APIs (file upload has its own 15 MB limit).
 MAX_CLINICAL_BODY = 256 * 1024
 
-# CORS: browsers may call the API only from the MediOS preview/published web app. Native apps send no
-# Origin header and are unaffected. Override with CORS_ORIGINS (comma list) and/or CORS_ORIGIN_REGEX.
+# CORS: browsers may call the API only from origins in CORS_ORIGINS (comma list) or matching CORS_ORIGIN_REGEX;
+# the default allows localhost only. Native apps send no Origin header and are unaffected.
 CORS_ORIGINS = [o.strip() for o in os.environ.get("CORS_ORIGINS", "").split(",") if o.strip()]
 CORS_ORIGIN_REGEX = os.environ.get(
     "CORS_ORIGIN_REGEX",
-    r"https://([a-z0-9-]+\.)*(emergentagent\.com|emergent\.host|emergentcf\.cloud)"
-    r"|http://localhost(:\d+)?|http://127\.0\.0\.1(:\d+)?",
+    r"http://localhost(:\d+)?|http://127\.0\.0\.1(:\d+)?",
 )
+if runtime_config.is_production() and not CORS_ORIGINS:
+    logger.warning("CORS_ORIGINS is not set in production - browser clients will be refused")
