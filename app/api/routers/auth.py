@@ -1,67 +1,33 @@
 """Authentication and profile routes."""
 
-import uuid
-from datetime import timedelta
 from typing import Any, Optional
 
-import httpx
 from fastapi import APIRouter, Header, HTTPException
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import CurrentUser
-from app.core.clock import iso, now_utc
-from app.core.config import ADMIN_EMAILS, EMERGENT_AUTH_BASE
+from app.core.clock import iso
+from app.core.config import GOOGLE_CLIENT_IDS
 from app.core.database import db
 from app.core.security import is_admin
-from app.schemas.request_bodies import ProfileBody, SessionBody
+from app.schemas.request_bodies import GoogleSignInBody, ProfileBody
+from app.services.google_auth import InvalidGoogleToken, verify_google_token
+from app.services.sessions import sign_in
 
 router = APIRouter()
 
 
-@router.post("/auth/session")
-async def auth_session(body: SessionBody):
-    async with httpx.AsyncClient(timeout=30) as hc:
-        r = await hc.get(f"{EMERGENT_AUTH_BASE}/oauth/session-data", headers={"X-Session-ID": body.session_id})
-    if r.status_code != 200:
-        raise HTTPException(status_code=401, detail="Invalid session_id")
-    data = r.json()
-    email = data.get("email")
-    existing = await db.users.find_one({"email": email}, {"_id": 0})
-    if existing:
-        user_id = existing["user_id"]
-    else:
-        user_id = f"user_{uuid.uuid4().hex[:12]}"
-        await db.users.insert_one(
-            {
-                "user_id": user_id,
-                "email": email,
-                "name": data.get("name"),
-                "picture": data.get("picture"),
-                "onboarded": False,
-                "profile": {
-                    "specialization": None,
-                    "registration_number": None,
-                    "clinic": None,
-                    "documentation_style": "Formal",
-                },
-                "role": "Doctor",
-                "plan": "FREE",
-                "created_at": iso(),
-            }
-        )
-    # Grant admin to whitelisted beta emails (idempotent).
-    if (email or "").lower() in ADMIN_EMAILS:
-        await db.users.update_one({"user_id": user_id}, {"$set": {"role": "admin"}})
-    session_token = data.get("session_token")
-    await db.user_sessions.insert_one(
-        {
-            "session_token": session_token,
-            "user_id": user_id,
-            "created_at": iso(),
-            "expires_at": now_utc() + timedelta(days=7),
-        }
-    )
-    user = await db.users.find_one({"user_id": user_id}, {"_id": 0})
-    return {"session_token": session_token, "user": user}
+@router.post("/auth/google")
+async def auth_google(body: GoogleSignInBody):
+    if not GOOGLE_CLIENT_IDS:
+        raise HTTPException(status_code=503, detail="Sign-in is not configured")
+    try:
+        claims = await run_in_threadpool(verify_google_token, body.id_token)
+    except InvalidGoogleToken as ex:
+        raise HTTPException(status_code=401, detail="Invalid Google sign-in") from ex
+    if not claims.get("email_verified"):
+        raise HTTPException(status_code=401, detail="Email not verified. Verify it with Google and try again.")
+    return await sign_in(claims["email"], claims.get("name"), claims.get("picture"))
 
 
 @router.get("/auth/me")

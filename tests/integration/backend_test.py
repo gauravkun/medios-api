@@ -32,9 +32,10 @@ def test_auth_me_without_token_401(s):
     assert r.status_code == 401
 
 
-def test_auth_session_invalid_id_401(s):
-    r = s.post(f"{BASE_URL}/api/auth/session", json={"session_id": "not-a-real-id"}, timeout=30)
-    assert r.status_code == 401
+def test_auth_google_invalid_token_rejected(s):
+    r = s.post(f"{BASE_URL}/api/auth/google", json={"id_token": "not-a-real-token" * 3}, timeout=30)
+    # 401 when GOOGLE_CLIENT_ID is configured, 503 when sign-in is not configured on the server.
+    assert r.status_code in (401, 503)
 
 
 # ---------------- Meta ----------------

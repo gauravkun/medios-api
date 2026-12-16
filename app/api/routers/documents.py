@@ -9,6 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import CurrentUser
 from app.core.clock import iso
+from app.core.config import LLM_MODEL
 from app.core.database import db
 from app.data.seed_data import FORM_SCHEMAS
 from app.schemas.request_bodies import DocEditBody, GenerateBody
@@ -59,7 +60,7 @@ async def generate_document(body: GenerateBody, user: CurrentUser):
             f"following structured data. Begin with the earliest complaint chronologically.\n\n{structured}"
         )
         content = await ai_generate(HOPI_SYSTEM, prompt)
-        ai_generated, model = True, "claude-sonnet-4-6"
+        ai_generated, model = True, LLM_MODEL
     elif body.doc_type == "full_history":
         prompt = (
             "Generate a FULL CLINICAL HISTORY note (Chief Complaints, HOPI, and any documented "
@@ -67,7 +68,7 @@ async def generate_document(body: GenerateBody, user: CurrentUser):
             f"data was provided.\n\n{structured}"
         )
         content = await ai_generate(HOPI_SYSTEM, prompt)
-        ai_generated, model = True, "claude-sonnet-4-6"
+        ai_generated, model = True, LLM_MODEL
     elif body.doc_type == "examination":
         exam = render_form(FORM_SCHEMAS["examination"], e.get("examination") or {})
         vitals = e.get("vitals") or {}
@@ -76,18 +77,18 @@ async def generate_document(body: GenerateBody, user: CurrentUser):
             raise HTTPException(status_code=400, detail="No examination findings documented yet.")
         prompt = f"Generate a professional EXAMINATION note.\n\nVITALS:\n{vitals_txt}\n\nEXAMINATION FINDINGS:\n{exam}"
         content = await ai_generate(EXAM_SYSTEM, prompt)
-        ai_generated, model = True, "claude-sonnet-4-6"
+        ai_generated, model = True, LLM_MODEL
     elif body.doc_type == "progress_note":
         prompt = f"Generate a concise daily PROGRESS NOTE in SOAP style from the documented data only.\n\n{structured}"
         content = await ai_generate(HOPI_SYSTEM, prompt)
-        ai_generated, model = True, "claude-sonnet-4-6"
+        ai_generated, model = True, LLM_MODEL
     elif body.doc_type == "discharge_summary":
         prompt = (
             "Generate a DISCHARGE SUMMARY draft from the documented data only. Do not invent "
             f"treatment given, investigations, or diagnoses.\n\n{structured}"
         )
         content = await ai_generate(HOPI_SYSTEM, prompt)
-        ai_generated, model = True, "claude-sonnet-4-6"
+        ai_generated, model = True, LLM_MODEL
     elif body.doc_type == "cardiovascular_history":
         cardio = e.get("cardio") or {}
         if not cardio.get("presentation"):
@@ -115,7 +116,7 @@ async def generate_document(body: GenerateBody, user: CurrentUser):
             f"{ecg_txt}\n\nSTRUCTURED DATA:\n{structured}"
         )
         content = await ai_generate(CARDIO_SYSTEM, prompt)
-        ai_generated, model = True, "claude-sonnet-4-6"
+        ai_generated, model = True, LLM_MODEL
     elif body.doc_type == "prescription":
         med_docs = (
             await db.patient_medications.find(

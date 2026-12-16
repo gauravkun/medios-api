@@ -971,6 +971,22 @@
     "title": "GenerateBody",
     "type": "object"
    },
+   "GoogleSignInBody": {
+    "additionalProperties": false,
+    "properties": {
+     "id_token": {
+      "maxLength": 4096,
+      "minLength": 20,
+      "title": "Id Token",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id_token"
+    ],
+    "title": "GoogleSignInBody",
+    "type": "object"
+   },
    "HTTPValidationError": {
     "properties": {
      "detail": {
@@ -1827,22 +1843,6 @@
     "title": "SearchIn",
     "type": "object"
    },
-   "SessionBody": {
-    "additionalProperties": false,
-    "properties": {
-     "session_id": {
-      "maxLength": 64,
-      "minLength": 1,
-      "title": "Session Id",
-      "type": "string"
-     }
-    },
-    "required": [
-     "session_id"
-    ],
-    "title": "SessionBody",
-    "type": "object"
-   },
    "SummaryEditIn": {
     "additionalProperties": false,
     "properties": {
@@ -2221,6 +2221,42 @@
     "summary": "Admin Users"
    }
   },
+  "/api/auth/google": {
+   "post": {
+    "operationId": "auth_google_api_auth_google_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/GoogleSignInBody"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Auth Google"
+   }
+  },
   "/api/auth/logout": {
    "post": {
     "operationId": "auth_logout_api_auth_logout_post",
@@ -2307,42 +2343,6 @@
      }
     },
     "summary": "Auth Me"
-   }
-  },
-  "/api/auth/session": {
-   "post": {
-    "operationId": "auth_session_api_auth_session_post",
-    "requestBody": {
-     "content": {
-      "application/json": {
-       "schema": {
-        "$ref": "#/components/schemas/SessionBody"
-       }
-      }
-     },
-     "required": true
-    },
-    "responses": {
-     "200": {
-      "content": {
-       "application/json": {
-        "schema": {}
-       }
-      },
-      "description": "Successful Response"
-     },
-     "422": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/HTTPValidationError"
-        }
-       }
-      },
-      "description": "Validation Error"
-     }
-    },
-    "summary": "Auth Session"
    }
   },
   "/api/cardio/presentations": {

@@ -7,7 +7,11 @@ from fastapi import APIRouter
 
 from app.api.deps import CurrentUser
 from app.core.database import db
-from app.schemas.request_bodies import CustomComplaintBody, FavouriteBody, FavouriteOrderBody
+from app.schemas.request_bodies import (
+    CustomComplaintBody,
+    FavouriteBody,
+    FavouriteOrderBody,
+)
 
 router = APIRouter()
 

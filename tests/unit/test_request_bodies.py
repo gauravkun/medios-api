@@ -8,7 +8,7 @@ from app.schemas import request_bodies as rb
 pytestmark = pytest.mark.unit
 
 VALID = {
-    rb.SessionBody: {"session_id": "abc"},
+    rb.GoogleSignInBody: {"id_token": "x" * 40},
     rb.ProfileBody: {"name": "Dr A"},
     rb.EcgAnalyzeBody: {"attachment_id": "a", "patient_id": "p"},
     rb.EcgReviewBody: {"clinician_interpretation": "ok", "review_status": "CLINICIAN_CONFIRMED"},
@@ -39,8 +39,8 @@ def test_unknown_field_is_rejected(model):
 @pytest.mark.parametrize(
     "model,field,value",
     [
-        (rb.SessionBody, "session_id", "x" * 65),
-        (rb.SessionBody, "session_id", ""),
+        (rb.GoogleSignInBody, "id_token", "x" * 4097),
+        (rb.GoogleSignInBody, "id_token", "x" * 19),
         (rb.ProfileBody, "name", "x" * 201),
         (rb.EcgReviewBody, "clinician_interpretation", "x" * 50_001),
         (rb.EcgReviewBody, "review_status", "CLINICIAN_APPROVED_BY_ME"),

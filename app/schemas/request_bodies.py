@@ -9,11 +9,19 @@ from typing import Annotated, Dict, List, Optional
 
 from pydantic import Field, StringConstraints
 
-from app.schemas.request_models import ID, LongText, MedicationList, Medium, ReviewStatus, Short, StrictBody
+from app.schemas.request_models import (
+    ID,
+    LongText,
+    MedicationList,
+    Medium,
+    ReviewStatus,
+    Short,
+    StrictBody,
+)
 
 
-class SessionBody(StrictBody):
-    session_id: ID
+class GoogleSignInBody(StrictBody):
+    id_token: Annotated[str, StringConstraints(min_length=20, max_length=4096)]
 
 
 class ProfileBody(StrictBody):

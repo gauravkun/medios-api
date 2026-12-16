@@ -435,7 +435,7 @@ def test_18_cors_restricted():
     ok = requests.options(
         f"{API}/patients",
         headers={
-            "Origin": "https://care-workflow-10.preview.emergentagent.com",
+            "Origin": "http://localhost:8081",  # allowed by the default regex (localhost only)
             "Access-Control-Request-Method": "GET",
         },
         timeout=30,
