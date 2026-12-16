@@ -2,7 +2,7 @@
 
 import pytest
 
-from clinical import phi_guard, pulse_bp
+from app.clinical import phi_guard, pulse_bp
 
 pytestmark = pytest.mark.unit
 

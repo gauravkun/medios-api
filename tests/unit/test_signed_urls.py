@@ -4,8 +4,8 @@ from urllib.parse import parse_qs
 
 import pytest
 
-from clinical import runtime_config as rc
-from clinical import signed_urls as su
+from app.core import runtime_config as rc
+from app.core import signed_urls as su
 
 pytestmark = pytest.mark.unit
 

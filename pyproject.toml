@@ -53,30 +53,31 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106", "S108", "S113", "S311"]  # asserts, fixture secrets, test-only requests
 # Legacy security/correctness findings, frozen (ADR-003). Remove an entry when the file is cleaned.
-"server.py" = ["B904", "S110", "S105"]  # S105 = DEMO_TOKEN seed value; gate seeding in prod (MEMORY gap 7)
-"clinical/encounter_api.py" = ["B904"]
-"clinical/knowledge_api.py" = ["B904"]
-"clinical/guideline_api.py" = ["B904"]
-"clinical/knowledge_ingest.py" = ["B904", "B023", "S110", "S112"]
-"clinical/knowledge_seed.py" = ["S110"]
+"app/services/audit.py" = ["S110"]  # audit writes must never break the request (best effort)
+"app/services/demo_seed.py" = ["S105"]  # DEMO_TOKEN is the development-only seed value (APP_ENV gates it, ADR-014)
+"app/clinical/encounter_api.py" = ["B904"]
+"app/clinical/knowledge_api.py" = ["B904"]
+"app/clinical/guideline_api.py" = ["B904"]
+"app/clinical/knowledge_ingest.py" = ["B904", "B023", "S110", "S112"]
+"app/clinical/knowledge_seed.py" = ["S110"]
 
 [tool.mypy]
 python_version = "3.14"
-files = ["clinical", "server.py"]
+files = ["app", "server.py"]
 ignore_missing_imports = true
 warn_unused_ignores = true
 check_untyped_defs = false  # baseline mode, see DECISIONS.md ADR-003
 
 [[tool.mypy.overrides]]
-module = ["clinical.access", "clinical.phi_guard", "clinical.integrity"]
+module = ["app.clinical.access", "app.clinical.phi_guard", "app.clinical.integrity"]
 disallow_untyped_defs = true
 check_untyped_defs = true
 
 # Legacy modules: errors frozen (ADR-003). Remove a module from this list as it is cleaned; do not add new ones.
 [[tool.mypy.overrides]]
-module = ["server", "clinical.pulse_bp", "clinical.encounter_api", "clinical.knowledge_seed", "clinical.migrations",
-          "clinical.knowledge_ingest", "clinical.knowledge_api", "clinical.guideline_api", "clinical.schema",
-          "clinical.knowledge_models", "clinical.guideline_logic"]
+module = ["app.clinical.pulse_bp", "app.clinical.encounter_api", "app.clinical.knowledge_seed", "app.clinical.migrations",
+          "app.clinical.knowledge_ingest", "app.clinical.knowledge_api", "app.clinical.guideline_api", "app.clinical.schema",
+          "app.clinical.knowledge_models", "app.clinical.guideline_logic"]
 ignore_errors = true
 
 [tool.bandit]

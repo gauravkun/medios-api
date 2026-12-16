@@ -10,14 +10,14 @@ uv sync
 
 ## Run
 ```
-uv run uvicorn server:app --reload --port 8001
+uv run uvicorn app.main:app --reload --port 8001
 ```
 Point the frontend at it with `EXPO_PUBLIC_BACKEND_URL=http://localhost:8001`.
 For the web build, add the frontend origin to `CORS_ORIGINS` in `.env`.
 
 ## Tests
 ```
-uv run pytest tests/<file> -n 0
+uv run pytest tests/integration/<file> -n 0
 ```
 Tests hit a running backend (`EXPO_PUBLIC_BACKEND_URL=http://localhost:8001`). Some need reviewer tokens/data from the original preview DB.
 

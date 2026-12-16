@@ -2,7 +2,7 @@
 
 import pytest
 
-from clinical import runtime_config as rc
+from app.core import runtime_config as rc
 
 pytestmark = pytest.mark.unit
 

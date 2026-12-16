@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from clinical import request_bodies as rb
+from app.schemas import request_bodies as rb
 
 pytestmark = pytest.mark.unit
 
