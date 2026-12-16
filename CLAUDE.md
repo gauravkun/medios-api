@@ -9,10 +9,10 @@ MediOS handles patient data. **Clinical safety and privacy outrank speed.** When
 | Goal | Command |
 |---|---|
 | Install | `uv sync --locked` |
-| Run | `uv run uvicorn server:app --reload --port 8001` |
+| Run | `uv run uvicorn app.main:app --reload --port 8001` |
 | Lint + format check | `uv run ruff check . && uv run ruff format --check .` |
 | Types | `uv run mypy` |
-| Security | `uv run bandit -c pyproject.toml -r clinical server.py` and `uv run pip-audit` |
+| Security | `uv run bandit -c pyproject.toml -r app server.py` and `uv run pip-audit` |
 | Unit tests (no DB) | `uv run pytest tests/unit -m unit -n 0` |
 | Integration tests (needs Mongo + running API) | `uv run pytest -m integration -n 0` |
 | Everything CI runs | `./tasks.ps1 check` |
@@ -27,9 +27,9 @@ A change is not done until `check` passes locally. Never edit `addopts` in `pyte
 - **Errors:** raise `HTTPException` with a stable, human-readable `detail`; never leak stack traces, query internals or PHI in messages. Don't swallow exceptions silently (`except: pass` is forbidden outside documented idempotent cases).
 - **Logging:** structured, no PHI (names, DOB, MRN, free-text clinical content, tokens) in logs or audit `detail`. Use IDs only.
 - **Config:** only via environment variables (12-factor, `references/twelve-factor.md`). Never hardcode secrets, URLs or origins; add every new variable to `.env.example` and `MEMORY.md`.
-- **Data access:** new clinical code goes through `ClinicalRepo` (`clinical/access.py`), never raw `db`. Every query is scoped by `owner_id` taken from the authenticated user, never from the client.
+- **Data access:** new clinical code goes through `ClinicalRepo` (`app/clinical/access.py`), never raw `db`. Every query is scoped by `owner_id` taken from the authenticated user, never from the client.
 - **Dependencies:** pinned through `uv.lock`; add with `uv add`, justify in `DECISIONS.md`; `pip-audit` must be clean or the finding documented.
-- **File size:** new modules < 400 lines; do not add endpoints to `server.py` — add a router in `clinical/` (or a new package) and include it. Extraction of `server.py` is tracked in `DECISIONS.md` (ADR-006).
+- **File size:** new modules < 400 lines; `server.py` is only a compatibility shim. Where code goes: routes in `app/api/routers/<area>.py` (register it in `app/api/router.py`), business logic in `app/services/`, request/response models in `app/schemas/`, settings in `app/core/config.py`, clinical engines and routers in `app/clinical/` (ADR-006, ADR-021).
 - **Naming:** `snake_case` functions/modules, `PascalCase` classes, `UPPER_CASE` constants; endpoint paths are plural nouns under `/api`.
 - **Comments:** explain *why* (clinical or security rationale), not *what*.
 - **Tests:** every bug fix adds a regression test; every new endpoint has auth, authorization (other tenant's ID → 404/403), validation and happy-path tests.
@@ -37,8 +37,8 @@ A change is not done until `check` passes locally. Never edit `addopts` in `pyte
 ## 3. Engineering rules
 
 1. Small, reviewable changes; one concern per PR; conventional commit messages (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`, `sec:`).
-2. No clinical reasoning is invented. Output that looks clinical must be deterministic from reviewed knowledge or clearly marked as AI-generated draft requiring human review (see `clinical/engines.py`, which raises `NotImplementedError` deliberately).
-3. Migrations are additive and idempotent (`clinical/migrations.py` model). Never drop or rewrite production data in a migration.
+2. No clinical reasoning is invented. Output that looks clinical must be deterministic from reviewed knowledge or clearly marked as AI-generated draft requiring human review (see `app/clinical/engines.py`, which raises `NotImplementedError` deliberately).
+3. Migrations are additive and idempotent (`app/clinical/migrations.py` model). Never drop or rewrite production data in a migration.
 4. Feature work follows Design → Architect → Develop → QA → Deploy (section 7). Skipping a gate needs a `DECISIONS.md` entry.
 5. Lint/type debt is frozen, not ignored: `ruff` and `mypy` run in baseline mode; **new code must be clean**, and touching a file means leaving it no worse (see `WORKFLOWS.md`).
 6. Secrets: never commit `.env`; `gitleaks`/pre-commit blocks it. If a secret leaks, rotate first, clean history second.
@@ -54,11 +54,11 @@ A change is not done until `check` passes locally. Never edit `addopts` in `pyte
 
 | Principle | Rule here |
 |---|---|
-| **S**ingle responsibility | One router/module per bounded area (`encounter_api`, `guideline_api`, `knowledge_api`). `server.py` must shrink, not grow. Pure logic (`guideline_logic`, `pulse_bp`) stays free of I/O so it is unit-testable. |
+| **S**ingle responsibility | One router/module per bounded area (`encounter_api`, `guideline_api`, `knowledge_api`). Route handlers stay thin: logic goes to `app/services/`. Pure logic (`guideline_logic`, `pulse_bp`) stays free of I/O so it is unit-testable. |
 | **O**pen/closed | Add behaviour via new engines/routers/templates (`gm_templates`, `engines`) registered at composition time, not by editing conditionals in shared handlers. |
-| **L**iskov | Anything implementing an engine interface (`clinical/engines.py`) honours its contract and exceptions; no subclass narrows accepted input silently. |
+| **L**iskov | Anything implementing an engine interface (`app/clinical/engines.py`) honours its contract and exceptions; no subclass narrows accepted input silently. |
 | **I**nterface segregation | Routers receive only what they need (`get_current_user`, `is_admin`, `ai_generate`, a `ClinicalRepo`) — not the whole module namespace or raw `db`. Keep interfaces small `Protocol`s. |
-| **D**ependency inversion | Depend on abstractions injected at the composition root (`server.py` startup): AI provider (`ai_generate`), object storage (`put_object`/`get_object`), repo. Business logic must not import `os.environ` or vendor SDKs directly. |
+| **D**ependency inversion | Depend on abstractions injected at the composition root (`app/api/router.py`, `app/main.py`): AI provider (`ai_generate`), object storage (`put_object`/`get_object`), repo. Business logic must not import `os.environ` or vendor SDKs directly. |
 
 Source: R. C. Martin's SOLID principles — **not yet verified** (the official page could not be fetched; see `references/README.md`).
 
@@ -69,7 +69,7 @@ Targets: **OWASP ASVS Level 2** for the whole API and **Level 3-style controls f
 Review checklist (QA blocks release on any unchecked, applicable item):
 
 - **Broken object-level authorization** — every `/{id}` route verifies the resource belongs to the caller (tenant filter), tested with a second user.
-- **Broken authentication** — tokens are opaque, expiring, revocable (logout deletes). Never accept tokens in query strings: file and PDF links use short-lived signed URLs (`clinical/signed_urls.py`, ADR-015); the legacy `?token=` is off in production and removed once `medios-app` migrates. Rate-limit auth routes.
+- **Broken authentication** — tokens are opaque, expiring, revocable (logout deletes). Never accept tokens in query strings: file and PDF links use short-lived signed URLs (`app/core/signed_urls.py`, ADR-015); the legacy `?token=` is off in production and removed once `medios-app` migrates. Rate-limit auth routes.
 - **Broken object-property-level authorization / mass assignment** — response models whitelist fields; request models forbid extra fields; never `**body` into a DB update.
 - **Unrestricted resource consumption** — body-size limits, upload limits (type by magic bytes), pagination caps (`limit` ≤ 100), per-user rate/usage limits that are enforced and shared across processes (the in-memory burst limiter is not sufficient behind >1 worker).
 - **Broken function-level authorization** — admin routes use `is_admin`; test the negative case.

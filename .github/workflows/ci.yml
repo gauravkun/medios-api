@@ -18,9 +18,9 @@ jobs:
           files=$(git diff --name-only --diff-filter=A origin/${{ github.base_ref || 'main' }}...HEAD -- '*.py' || true)
           [ -z "$files" ] || uv run ruff format --check $files
       - run: uv run mypy
-      - run: uv run bandit -c pyproject.toml -r clinical server.py -q -ll
+      - run: uv run bandit -c pyproject.toml -r app server.py -q -ll
       - run: uv run pip-audit --strict --skip-editable
-      - run: uv run pytest tests/unit -m unit -n 0 --cov=clinical --cov-report=term-missing
+      - run: uv run pytest tests/unit -m unit -n 0 --cov=app --cov-report=term-missing
   secrets:
     runs-on: ubuntu-latest
     steps:
@@ -45,7 +45,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked
       - run: |
-          uv run uvicorn server:app --port 8001 &
+          uv run uvicorn app.main:app --port 8001 &
           for i in $(seq 1 60); do curl -sf http://localhost:8001/api/health && break; sleep 2; done
       # Legacy suites may need preview-DB data; failures are triaged by QA (WORKFLOWS.md §2), so this job reports but does not gate yet.
       - run: uv run pytest -m integration -n 0

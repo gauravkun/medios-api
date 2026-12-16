@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from clinical.encounter_update import EncounterUpdate
+from app.schemas.encounter_update import EncounterUpdate
 
 pytestmark = pytest.mark.unit
 
