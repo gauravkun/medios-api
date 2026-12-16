@@ -1,2 +1,0 @@
-# Accepted pip-audit findings (one ID per line). Empty since the 2026-12-16 dependency upgrade (DECISIONS ADR-013).
-# Add an ID only with a dated reason and an ADR; remove it when the dependency is upgraded.
