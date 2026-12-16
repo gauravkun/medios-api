@@ -36,8 +36,9 @@ def _render(spec: dict) -> str:
 def test_openapi_matches_snapshot(application):
     current = _render(application.openapi())
     if os.environ.get("UPDATE_SNAPSHOT") == "1":
-        SNAPSHOT.write_text(current, encoding="utf-8", newline="\n")
-    assert current == SNAPSHOT.read_text(encoding="utf-8").replace("\r\n", "\n")
+        SNAPSHOT.write_text(current + "\n", encoding="utf-8", newline="\n")
+    # The end-of-file hook adds a final newline, so compare without it.
+    assert current == SNAPSHOT.read_text(encoding="utf-8").replace("\r\n", "\n").rstrip("\n")
 
 
 def test_every_route_lives_under_api(application):
