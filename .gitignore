@@ -11,3 +11,6 @@ htmlcov/
 .code-review-graph/
 .claude/settings.json.bak
 TODO.md
+DECISIONS.md
+MEMORY.md
+WORKFLOWS.md
