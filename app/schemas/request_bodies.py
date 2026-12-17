@@ -73,8 +73,10 @@ class CustomComplaintBody(StrictBody):
     category: Short = "Custom"
 
 
-class PatientBody(StrictBody):
-    first_name: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+class PatientUpdate(StrictBody):
+    """PATCH body: every field optional, so a client can send only what changed."""
+
+    first_name: Optional[Annotated[str, StringConstraints(min_length=1, max_length=100)]] = None
     middle_name: Optional[Annotated[str, StringConstraints(max_length=100)]] = None
     last_name: Optional[Annotated[str, StringConstraints(max_length=100)]] = None
     date_of_birth: Optional[Annotated[str, StringConstraints(max_length=32)]] = None
@@ -89,6 +91,16 @@ class PatientBody(StrictBody):
     weight: Optional[float] = Field(None, ge=0, le=700)
     emergency_contact: Optional[Short] = None
     mrn: Optional[Annotated[str, StringConstraints(max_length=64)]] = None
+
+    def changes(self) -> Dict[str, object]:
+        """Fields the client sent with a value. A null is ignored (never clears a field); send "" to clear text."""
+        return {k: v for k, v in self.model_dump(exclude_unset=True).items() if v is not None}
+
+
+class PatientBody(PatientUpdate):
+    """POST body: same fields, but a first name is required."""
+
+    first_name: Annotated[str, StringConstraints(min_length=1, max_length=100)]
 
 
 class EncounterBody(StrictBody):

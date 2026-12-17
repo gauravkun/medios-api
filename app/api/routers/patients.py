@@ -9,7 +9,7 @@ from app.api.deps import CurrentUser
 from app.core.clock import iso
 from app.core.database import db
 from app.data import cardio_data
-from app.schemas.request_bodies import PatientBody
+from app.schemas.request_bodies import PatientBody, PatientUpdate
 from app.services.audit import log_audit
 
 router = APIRouter()
@@ -121,11 +121,13 @@ async def get_patient(pid: str, user: CurrentUser):
 
 
 @router.patch("/patients/{pid}")
-async def update_patient(pid: str, body: PatientBody, user: CurrentUser):
+async def update_patient(pid: str, body: PatientUpdate, user: CurrentUser):
     p = await db.patients.find_one({"id": pid, "owner_id": user["user_id"]}, {"_id": 0})
     if not p:
         raise HTTPException(status_code=404, detail="Patient not found")
-    updates = {k: v for k, v in body.dict().items() if v is not None}
+    updates = body.changes()
+    if not updates:
+        return p  # nothing to change: no write, no audit entry
     updates["updated_at"] = iso()
     await db.patients.update_one({"id": pid}, {"$set": updates})
     await log_audit(user, "patient_edited", pid)

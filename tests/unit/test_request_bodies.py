@@ -17,6 +17,7 @@ VALID = {
     rb.FavouriteOrderBody: {"complaint_ids": ["a", "b"]},
     rb.CustomComplaintBody: {"display_name": "Cough"},
     rb.PatientBody: {"first_name": "Asha"},
+    rb.PatientUpdate: {"phone": "000"},
     rb.EncounterBody: {"patient_id": "p"},
     rb.GenerateBody: {"encounter_id": "e", "doc_type": "hopi"},
     rb.DocEditBody: {"content": "text"},
@@ -50,6 +51,8 @@ def test_unknown_field_is_rejected(model):
         (rb.FavouriteOrderBody, "complaint_ids", ["a"] * 501),
         (rb.CustomComplaintBody, "display_name", ""),
         (rb.PatientBody, "first_name", ""),
+        (rb.PatientUpdate, "first_name", ""),
+        (rb.PatientUpdate, "age", 200),
         (rb.PatientBody, "first_name", "x" * 101),
         (rb.PatientBody, "age", 200),
         (rb.PatientBody, "allergies", ["x"] * 51),
@@ -74,3 +77,15 @@ def test_medication_extra_keys_are_ignored_not_stored():
     body = rb.ConfirmMedsBody(patient_id="p", medications=[{"generic_name": "x", "owner_id": "evil", "_id": 1}])
     assert not hasattr(body.medications[0], "owner_id")
     assert body.medications[0].generic_name == "x"
+
+
+def test_patient_update_accepts_a_partial_body_but_create_still_needs_a_first_name():
+    assert rb.PatientUpdate(phone="000").changes() == {"phone": "000"}
+    assert rb.PatientUpdate().changes() == {}
+    with pytest.raises(ValidationError):
+        rb.PatientBody(phone="000")
+
+
+def test_patient_update_changes_skips_unsent_fields_and_nulls_but_keeps_empty_strings():
+    body = rb.PatientUpdate(phone="", email=None, allergies=["penicillin"])
+    assert body.changes() == {"phone": "", "allergies": ["penicillin"]}
