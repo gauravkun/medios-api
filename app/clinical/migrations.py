@@ -23,7 +23,9 @@ def _iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-async def apply(db) -> dict:
+async def apply(db, seed: bool = True) -> dict:
+    """Create collections and indexes; with seed=True (default) also seed GM templates and record 0002.
+    The startup runner passes seed=False and seeds as its own migration (app/core/migrate.py)."""
     created, indexed, errors = [], 0, []
     existing = set(await db.list_collection_names())
     for coll in schema.ALL_COLLECTIONS:
@@ -63,6 +65,18 @@ async def apply(db) -> dict:
     await db[schema.CLINICAL_MIGRATIONS].update_one(
         {"migration_id": MIGRATION_ID}, {"$set": result, "$setOnInsert": {"first_applied_at": _iso()}}, upsert=True
     )
+    if not seed:
+        result["seeded"] = None
+        return result
+    return await _seed_and_record(db, result)
+
+
+async def apply_seed(db) -> dict:
+    """The seeding half of `apply`: GM presentations and templates, then the 0002 record."""
+    return await _seed_and_record(db, {"status": "applied"})
+
+
+async def _seed_and_record(db, result: dict) -> dict:
     seeded = await seed_general_medicine(db)
     await db[schema.CLINICAL_MIGRATIONS].update_one(
         {"migration_id": MIGRATION_ID_0002},

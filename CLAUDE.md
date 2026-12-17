@@ -26,7 +26,7 @@ A change is not done until `check` passes locally. Never edit `addopts` in `pyte
 - **Pydantic models for every request body.** No `Dict[str, Any]` bodies on new endpoints; validate length, enum and range. Reject unknown fields on clinical models (`extra="forbid"`).
 - **Errors:** raise `HTTPException` with a stable, human-readable `detail`; never leak stack traces, query internals or PHI in messages. Don't swallow exceptions silently (`except: pass` is forbidden outside documented idempotent cases).
 - **Logging:** structured, no PHI (names, DOB, MRN, free-text clinical content, tokens) in logs or audit `detail`. Use IDs only.
-- **Config:** only via environment variables (12-factor, `references/twelve-factor.md`). Never hardcode secrets, URLs or origins; add every new variable to `.env.example` and `MEMORY.md`.
+- **Config:** typed `Settings` (`app/core/settings.py`, pydantic-settings) fed only from the environment and from env files: real env vars > gitignored `.env` > `config/profiles/<APP_ENV>.env` > `config/profiles/default.env` > code defaults (12-factor, `references/twelve-factor.md`, ADR-024). Committed profile files hold non-secret defaults only. Never hardcode secrets, URLs or origins; add every new variable to `Settings`, `.env.example` and `MEMORY.md`.
 - **Data access:** new clinical code goes through `ClinicalRepo` (`app/clinical/access.py`), never raw `db`. Every query is scoped by `owner_id` taken from the authenticated user, never from the client.
 - **Dependencies:** pinned through `uv.lock`; add with `uv add`, justify in `DECISIONS.md`; `pip-audit` must be clean or the finding documented.
 - **File size:** new modules < 400 lines; `server.py` is only a compatibility shim. Where code goes: routes in `app/api/routers/<area>.py` (register it in `app/api/router.py`), business logic in `app/services/`, request/response models in `app/schemas/`, settings in `app/core/config.py`, clinical engines and routers in `app/clinical/` (ADR-006, ADR-021).
@@ -38,7 +38,7 @@ A change is not done until `check` passes locally. Never edit `addopts` in `pyte
 
 1. Small, reviewable changes; one concern per PR; conventional commit messages (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`, `sec:`).
 2. No clinical reasoning is invented. Output that looks clinical must be deterministic from reviewed knowledge or clearly marked as AI-generated draft requiring human review (see `app/clinical/engines.py`, which raises `NotImplementedError` deliberately).
-3. Migrations are additive and idempotent (`app/clinical/migrations.py` model). Never drop or rewrite production data in a migration.
+3. Migrations are additive and idempotent (`app/clinical/migrations.py` model). Never drop or rewrite production data in a migration. Index and seed changes are a NEW entry at the end of `MIGRATIONS` in `app/core/migrate.py` (ADR-023); never rename a shipped id.
 4. Feature work follows Design → Architect → Develop → QA → Deploy (section 7). Skipping a gate needs a `DECISIONS.md` entry.
 5. Lint/type debt is frozen, not ignored: `ruff` and `mypy` run in baseline mode; **new code must be clean**, and touching a file means leaving it no worse (see `WORKFLOWS.md`).
 6. Secrets: never commit `.env`; `gitleaks`/pre-commit blocks it. If a secret leaks, rotate first, clean history second.

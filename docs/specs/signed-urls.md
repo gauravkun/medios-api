@@ -38,7 +38,7 @@ New flow: the client calls an authenticated endpoint (Bearer header) to obtain a
 
 ## Design (Architect)
 - **Module:** `app/core/signed_urls.py` — pure functions `sign`, `build_query`, `verify` (HMAC-SHA256, `hmac.compare_digest`, base64url, upper bound on `exp`). No I/O, unit-testable.
-- **Config:** `app/core/runtime_config.py` — `SIGNED_URL_SECRET` (required in production, ≥32 chars; dev falls back to a random per-process secret, so dev links die on restart, which is fine for a 2-minute link), `SIGNED_URL_TTL_SECONDS` (default 120, clamped 10–900).
+- **Config:** `app/core/settings.py` — `SIGNED_URL_SECRET` (required in production, ≥32 chars; dev falls back to a random per-process secret, so dev links die on restart, which is fine for a 2-minute link), `SIGNED_URL_TTL_SECONDS` (default 120, clamped 10–900).
 - **Routes:** `app/api/routers/files.py` and `documents.py` keep the existing handlers; the bodies move into shared helpers (`_file_response`, `_pdf_response`) used by both the Bearer route and the signed route, so ownership rules cannot drift apart.
 - **No new storage:** stateless HMAC means no revocation list; the short TTL is the control. Multi-worker safe because the secret is shared through the environment.
 - **Threat model:** replay within the TTL (accepted: 2 minutes, one resource, no-store); secret leak (rotate `SIGNED_URL_SECRET`, all links die; sessions unaffected); token in logs (the session token no longer travels in URLs); enumeration (uniform 401/404 messages); timing (constant-time compare).

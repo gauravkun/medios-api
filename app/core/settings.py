@@ -1,0 +1,153 @@
+"""Typed application settings with Spring-style profiles (ADR-024).
+
+`APP_ENV` picks the profile (default `development`). Values come from these sources; the first one that sets a
+value wins:
+
+1. real environment variables (a host's dashboard or shell)
+2. `.env` at the repository root: gitignored, local overrides and secrets
+3. `config/profiles/<APP_ENV>.env`: committed, non-secret defaults for that profile
+4. `config/profiles/default.env`: committed, defaults shared by every profile
+5. the defaults in this class
+
+Importing this module reads nothing; `load_settings()` does.
+"""
+
+from __future__ import annotations
+
+import re
+import secrets
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Annotated, Any, Optional
+
+from dotenv import dotenv_values
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+ROOT_DIR = Path(__file__).resolve().parents[2]  # repository root
+MIN_SECRET_CHARS = 32
+_PROFILE = re.compile(r"[a-z0-9_-]{1,32}")  # also keeps the profile name from escaping config/profiles/
+_ALIASES = {"prod": "production", "dev": "development"}
+_LOCALHOST_ONLY = r"http://localhost(:\d+)?|http://127\.0\.0\.1(:\d+)?"
+
+
+def _csv(value: Any) -> Any:
+    """`a,b, c` -> ['a', 'b', 'c']. Applied before validation because env values are plain strings."""
+    if isinstance(value, str):
+        return [part.strip() for part in value.split(",") if part.strip()]
+    return value
+
+
+def _blank_to_none(value: Any) -> Any:
+    return None if isinstance(value, str) and not value.strip() else value
+
+
+class Settings(BaseSettings):
+    # hide_input_in_errors: a failed validation must never print the raw environment (database URL, API keys).
+    model_config = SettingsConfigDict(env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True)
+
+    app_env: str = "development"
+    # Demo doctor, a hardcoded session token and sample patients: only the development profile turns it on,
+    # and production ignores it (see `demo_seed_enabled`).
+    seed_demo: bool = False
+    auto_migrate: bool = True  # ADR-023: apply pending data migrations at startup
+
+    mongo_url: SecretStr  # carries the database password
+    db_name: str = Field(min_length=1)
+
+    anthropic_api_key: Optional[SecretStr] = None  # unset: AI routes answer 503 (ADR-022)
+    llm_model: str = "claude-haiku-5-5"
+    ocr_model: Optional[str] = None  # unset: same as llm_model
+    llm_max_tokens: int = Field(4096, ge=1, le=64000)
+
+    google_client_id: Annotated[list[str], NoDecode] = []  # web, iOS and Android client ids
+    admin_emails: Annotated[list[str], NoDecode] = []
+    cors_origins: Annotated[list[str], NoDecode] = []
+    cors_origin_regex: str = _LOCALHOST_ONLY
+
+    signed_url_secret: Optional[SecretStr] = None
+    signed_url_ttl_seconds: int = 120
+
+    @field_validator("app_env", mode="before")
+    @classmethod
+    def _profile_name(cls, value: Any) -> str:
+        name = (str(value) if value is not None else "").strip().lower() or "development"
+        name = _ALIASES.get(name, name)
+        if not _PROFILE.fullmatch(name):
+            raise ValueError("APP_ENV may contain only a-z, 0-9, '-' and '_' (max 32)")
+        return name
+
+    @field_validator("google_client_id", "cors_origins", mode="before")
+    @classmethod
+    def _split(cls, value: Any) -> Any:
+        return _csv(value)
+
+    @field_validator("admin_emails", mode="before")
+    @classmethod
+    def _split_lower(cls, value: Any) -> Any:
+        parts = _csv(value)
+        return [p.lower() for p in parts] if isinstance(parts, list) else parts
+
+    @field_validator("anthropic_api_key", "signed_url_secret", "ocr_model", mode="before")
+    @classmethod
+    def _empty_is_unset(cls, value: Any) -> Any:
+        return _blank_to_none(value)
+
+    @field_validator("signed_url_ttl_seconds", mode="before")
+    @classmethod
+    def _clamp_ttl(cls, value: Any) -> int:
+        try:
+            return max(10, min(int(str(value).strip()), 900))
+        except ValueError:
+            return 120
+
+    @model_validator(mode="after")
+    def _secret_rules(self) -> Settings:
+        secret = self.signed_url_secret
+        if secret is not None:
+            if len(secret.get_secret_value().strip()) < MIN_SECRET_CHARS:
+                raise ValueError(f"SIGNED_URL_SECRET must be at least {MIN_SECRET_CHARS} characters")
+        elif self.is_production:
+            raise ValueError("SIGNED_URL_SECRET is required when APP_ENV=production")
+        else:
+            # Development: a random per-process key. Links stop working after a restart, which is fine for
+            # links that live about two minutes.
+            self.signed_url_secret = SecretStr(secrets.token_urlsafe(48))
+        return self
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env == "production"
+
+    @property
+    def demo_seed_enabled(self) -> bool:
+        return self.seed_demo and not self.is_production
+
+    @property
+    def effective_ocr_model(self) -> str:
+        return self.ocr_model or self.llm_model
+
+    @property
+    def signed_url_key(self) -> bytes:
+        if self.signed_url_secret is None:  # unreachable: _secret_rules always sets one
+            raise RuntimeError("signed URL secret is not set")
+        return self.signed_url_secret.get_secret_value().strip().encode()
+
+
+def profile_name(root: Path = ROOT_DIR, environ: Optional[Mapping[str, str]] = None) -> str:
+    """APP_ENV from the real environment, else from `.env`, else `development`."""
+    import os
+
+    source = os.environ if environ is None else environ
+    raw = source.get("APP_ENV") or dotenv_values(root / ".env").get("APP_ENV") or ""
+    return Settings._profile_name(raw)  # same normalisation and validation as the field
+
+
+def profile_files(root: Path = ROOT_DIR, environ: Optional[Mapping[str, str]] = None) -> tuple[Path, ...]:
+    """Lowest priority first: later files override earlier ones."""
+    profiles = root / "config" / "profiles"
+    return (profiles / "default.env", profiles / f"{profile_name(root, environ)}.env", root / ".env")
+
+
+def load_settings(root: Path = ROOT_DIR, environ: Optional[Mapping[str, str]] = None) -> Settings:
+    return Settings(_env_file=profile_files(root, environ))  # type: ignore[call-arg]

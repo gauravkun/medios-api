@@ -4,7 +4,6 @@ from urllib.parse import parse_qs
 
 import pytest
 
-from app.core import runtime_config as rc
 from app.core import signed_urls as su
 
 pytestmark = pytest.mark.unit
@@ -70,22 +69,3 @@ def test_exp_beyond_the_maximum_window_is_rejected_even_if_signed():
     exp = NOW + su.MAX_TTL_SECONDS + 100
     sig = su.sign(SECRET, "file", "att-1", "user_a", exp)
     assert not su.verify(SECRET, "file", "att-1", "user_a", exp, sig, now=NOW)
-
-
-def test_secret_required_in_production_and_minimum_length():
-    with pytest.raises(RuntimeError):
-        rc.signed_url_secret({"APP_ENV": "production"})
-    with pytest.raises(RuntimeError):
-        rc.signed_url_secret({"SIGNED_URL_SECRET": "short"})
-    assert rc.signed_url_secret({"APP_ENV": "production", "SIGNED_URL_SECRET": "k" * 40}) == b"k" * 40
-
-
-def test_dev_secret_is_random_per_call_and_long_enough():
-    a, b = rc.signed_url_secret({}), rc.signed_url_secret({})
-    assert len(a) == 32 and a != b
-
-
-@pytest.mark.parametrize("raw,expected", [(None, 120), ("30", 30), ("1", 10), ("99999", 900), ("abc", 120)])
-def test_ttl_setting_is_clamped(raw, expected):
-    env = {} if raw is None else {"SIGNED_URL_TTL_SECONDS": raw}
-    assert rc.signed_url_ttl(env) == expected

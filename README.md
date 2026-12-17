@@ -5,13 +5,18 @@ FastAPI + MongoDB API (served under `/api`). The Expo frontend lives in the sepa
 ## Setup (uv)
 ```
 uv sync
-# create .env with MONGO_URL, DB_NAME, ADMIN_EMAILS (optional: ANTHROPIC_API_KEY, GOOGLE_CLIENT_ID, CORS_ORIGINS)
+# create .env with MONGO_URL, DB_NAME, ADMIN_EMAILS (optional: ANTHROPIC_API_KEY, GOOGLE_CLIENT_ID, CORS_ORIGINS); see .env.example
 ```
+
+## Configuration profiles
+`APP_ENV` (default `development`) selects `config/profiles/<APP_ENV>.env`. Priority, highest first: real environment variables, your gitignored `.env`, the profile file, `config/profiles/default.env`, defaults in code. Profile files are committed and hold non-secret defaults only; keep secrets in `.env` locally and in the host's environment in production. `APP_ENV=production` requires `SIGNED_URL_SECRET` (32+ characters).
 
 ## Run
 ```
 uv run uvicorn app.main:app --reload --port 8001
 ```
+
+Indexes and seed data are recorded migrations (`app/core/migrate.py`). A first run against a new database takes a few minutes; later starts skip them. Run them by hand with `uv run python -m app.core.migrate` (`--status` to inspect), or set `AUTO_MIGRATE=0` to make startup only warn about pending ones.
 Point the frontend at it with `EXPO_PUBLIC_BACKEND_URL=http://localhost:8001`.
 For the web build, add the frontend origin to `CORS_ORIGINS` in `.env`.
 

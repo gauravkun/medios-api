@@ -2,39 +2,15 @@
 
 from contextlib import asynccontextmanager
 
-from app import clinical
-from app.core import runtime_config
-from app.core.config import logger
+from app.core.config import AUTO_MIGRATE, DEMO_SEED_ENABLED, IS_PRODUCTION, logger
 from app.core.database import client, db
-from app.data.seed_data import get_complaint_docs
+from app.core.migrate import ensure_migrated
 from app.services.demo_seed import DEMO_TOKEN, seed_demo
 
 
 async def startup():
+    # Cheap and needed on every boot: a crash can leave jobs stuck in "running".
     try:
-        await db.users.create_index("email", unique=True)
-        await db.users.create_index("user_id", unique=True)
-        await db.user_sessions.create_index("session_token", unique=True)
-        await db.user_sessions.create_index("expires_at", expireAfterSeconds=0)
-        await db.patients.create_index([("owner_id", 1), ("created_at", -1)])
-        await db.encounters.create_index([("owner_id", 1), ("patient_id", 1)])
-        await db.documents.create_index([("owner_id", 1), ("created_at", -1)])
-        await db.complaints.create_index("name")
-    except Exception as ex:
-        logger.warning("index setup: %s", ex)
-    # Clinical foundation (Part 2): additive, idempotent, non-destructive.
-    try:
-        res = await clinical.migrations.apply(db)
-        logger.info(
-            "clinical migration %s: +%d collections, %d indexes, seeded=%s",
-            res["migration_id"],
-            len(res["collections_created"]),
-            res["indexes_ensured"],
-            res.get("seeded"),
-        )
-    except Exception as ex:
-        logger.warning("clinical migration: %s", ex)
-    try:  # Part 4: versioned knowledge indexes + GM knowledge seed (awaiting human review)
         await db["guideline_jobs"].update_many(
             {"status": "running"}, {"$set": {"status": "failed", "error": "Server restarted — run again"}}
         )
@@ -48,24 +24,17 @@ async def startup():
                 }
             },
         )
-        from app.clinical import knowledge_seed
-
-        logger.info("knowledge seed: %s", await knowledge_seed.apply(db))
     except Exception as ex:
-        logger.warning("knowledge seed: %s", ex)
+        logger.warning("reset stale jobs: %s", ex)
+    # Indexes and seed data are recorded migrations (ADR-023): a warm start is one read.
     try:
-        existing = await db.complaints.count_documents({"is_custom": False})
-        docs = get_complaint_docs()
-        if existing < len(docs):
-            for d in docs:
-                await db.complaints.update_one({"id": d["id"]}, {"$set": d}, upsert=True)
-            logger.info("Seeded %d complaints", len(docs))
+        await ensure_migrated(db, AUTO_MIGRATE)
     except Exception as ex:
-        logger.warning("seed complaints: %s", ex)
+        logger.warning("migrations: %s", ex)
     try:
-        if runtime_config.demo_seed_enabled():
+        if DEMO_SEED_ENABLED:
             await seed_demo()
-        elif runtime_config.is_production():
+        elif IS_PRODUCTION:
             # Remove a demo session a non-production boot may have left in this database.
             removed = await db.user_sessions.delete_many({"session_token": DEMO_TOKEN})
             if removed.deleted_count:

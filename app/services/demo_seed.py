@@ -1,4 +1,4 @@
-"""Demo doctor, session token and sample patients (development only; see runtime_config)."""
+"""Demo doctor, session token and sample patients (development only; see app/core/settings.py)."""
 
 import uuid
 from datetime import timedelta
