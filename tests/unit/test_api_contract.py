@@ -64,3 +64,15 @@ def test_server_shim_exposes_the_same_app(application):
     import server
 
     assert server.app is application
+
+
+def test_docs_and_schema_are_closed_in_production(application):
+    from starlette.testclient import TestClient
+
+    from app.main import create_app
+
+    prod = TestClient(create_app(production=True))
+    assert [prod.get(p).status_code for p in ("/docs", "/redoc", "/openapi.json")] == [404, 404, 404]
+    assert prod.get("/api/health").status_code == 200  # the API itself is untouched
+    dev = TestClient(create_app(production=False))
+    assert dev.get("/openapi.json").status_code == 200
