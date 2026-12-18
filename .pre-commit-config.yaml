@@ -1,0 +1,34 @@
+# Installed as a pre-push hook on purpose: code-review-graph owns .git/hooks/pre-commit, and pre-commit's
+# migration of an existing hook (pre-commit.legacy) fails on Windows ("/bin/sh not found"). CI runs the same checks.
+default_install_hook_types: [pre-push]
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.7
+    hooks:
+      - id: ruff-check
+      - id: ruff-format
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.0
+    hooks:
+      - id: gitleaks
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      - id: check-merge-conflict
+      - id: end-of-file-fixer
+      - id: forbid-new-submodules
+  - repo: local
+    hooks:
+      - id: no-env-file
+        name: block committing .env files
+        entry: ".env files must not be committed"
+        language: fail
+        files: '(^|/)\.env($|\.(?!example$))'
+      - id: mypy
+        name: mypy
+        entry: uv run mypy
+        language: system
+        pass_filenames: false
+        types: [python]

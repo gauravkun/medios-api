@@ -2,13 +2,12 @@
 name = "medios-api"
 version = "0.1.0"
 description = "MediOS backend API (FastAPI + MongoDB)"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = [
-    "fastapi==0.110.1",
-    "starlette==0.37.2",
-    "uvicorn==0.25.0",
-    "motor==3.3.1",
-    "pymongo==4.6.3",
+    "fastapi==0.168.1",
+    "starlette>=1.3.1",  # floor = first release with all known fixes (ADR-013)
+    "uvicorn>=0.34",
+    "pymongo>=4.18.3",
     "pydantic>=2.5",
     "httpx==0.28.1",
     "requests",
@@ -19,10 +18,73 @@ dependencies = [
     "pymupdf",
     "python-docx",
     "reportlab",
+    "anthropic>=2.21.0",
+    "google-auth>=2.63.7",
+    "pydantic-settings>=2.16.4",
 ]
 
 [dependency-groups]
-dev = ["pytest", "pytest-xdist"]
+dev = [
+    "pytest",
+    "pytest-xdist",
+    "pytest-cov",
+    "ruff",
+    "mypy",
+    "bandit",
+    "pip-audit",
+    "pre-commit",
+]
 
 [tool.uv]
 package = false
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+extend-exclude = [".models", ".venv"]
+
+[tool.ruff.lint]
+# E/F/W core, I imports, B bugbear, UP modernisation, S flake8-bandit security, ASYNC blocking calls in async code
+select = ["E", "F", "W", "I", "B", "UP", "S", "ASYNC"]
+ignore = [
+    "E501",  # line length is enforced by the formatter, not the linter
+    "B008",  # FastAPI idiom: Depends()/Query() in defaults
+    # --- legacy style baseline (ADR-003): ~500 cosmetic findings in existing code; new code should follow them ---
+    "UP006", "UP045", "UP035", "UP017", "UP031", "I001", "E741", "E702", "E401", "B007", "B905", "F541",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108", "S113", "S311"]  # asserts, fixture secrets, test-only requests
+# Legacy security/correctness findings, frozen (ADR-003). Remove an entry when the file is cleaned.
+"app/services/audit.py" = ["S110"]  # audit writes must never break the request (best effort)
+"app/services/demo_seed.py" = ["S105"]  # DEMO_TOKEN is the development-only seed value (APP_ENV gates it, ADR-014)
+"app/clinical/encounter_api.py" = ["B904"]
+"app/clinical/knowledge_api.py" = ["B904"]
+"app/clinical/guideline_api.py" = ["B904"]
+"app/clinical/knowledge_ingest.py" = ["B904", "B023", "S110", "S112"]
+"app/clinical/knowledge_seed.py" = ["S110"]
+
+[tool.mypy]
+python_version = "3.14"
+files = ["app", "server.py"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = false  # baseline mode, see DECISIONS.md ADR-003
+
+[[tool.mypy.overrides]]
+module = ["app.clinical.access", "app.clinical.phi_guard", "app.clinical.integrity"]
+disallow_untyped_defs = true
+check_untyped_defs = true
+
+# Legacy modules: errors frozen (ADR-003). Remove a module from this list as it is cleaned; do not add new ones.
+[[tool.mypy.overrides]]
+module = ["app.clinical.pulse_bp", "app.clinical.encounter_api", "app.clinical.knowledge_seed", "app.clinical.migrations",
+          "app.clinical.knowledge_ingest", "app.clinical.knowledge_api", "app.clinical.guideline_api", "app.clinical.schema",
+          "app.clinical.knowledge_models", "app.clinical.guideline_logic"]
+ignore_errors = true
+
+[tool.bandit]
+exclude_dirs = [".venv", "tests", ".models"]
+
+[tool.ruff.format]
+# Formatting is enforced on new/pushed files only (pre-push hook / CI diff check); legacy files are not yet formatted (see `ruff format --check .`).
