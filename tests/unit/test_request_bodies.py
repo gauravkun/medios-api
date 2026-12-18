@@ -86,6 +86,11 @@ def test_patient_update_accepts_a_partial_body_but_create_still_needs_a_first_na
         rb.PatientBody(phone="000")
 
 
-def test_patient_update_changes_skips_unsent_fields_and_nulls_but_keeps_empty_strings():
-    body = rb.PatientUpdate(phone="", email=None, allergies=["penicillin"])
-    assert body.changes() == {"phone": "", "allergies": ["penicillin"]}
+def test_patient_update_changes_keeps_only_sent_fields_and_null_clears():
+    body = rb.PatientUpdate(phone="", email=None, age=None, allergies=["penicillin"])
+    assert body.changes() == {"phone": "", "email": None, "age": None, "allergies": ["penicillin"]}
+
+
+def test_patient_update_cannot_clear_the_first_name():
+    with pytest.raises(ValidationError):
+        rb.PatientUpdate(first_name=None)

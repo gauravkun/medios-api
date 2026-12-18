@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Annotated, Dict, List, Optional
 
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, model_validator
 
 from app.schemas.request_models import (
     ID,
@@ -74,7 +74,7 @@ class CustomComplaintBody(StrictBody):
 
 
 class PatientUpdate(StrictBody):
-    """PATCH body: every field optional, so a client can send only what changed."""
+    """PATCH body: every field optional, so a client can send only what changed; null clears a field."""
 
     first_name: Optional[Annotated[str, StringConstraints(min_length=1, max_length=100)]] = None
     middle_name: Optional[Annotated[str, StringConstraints(max_length=100)]] = None
@@ -92,9 +92,15 @@ class PatientUpdate(StrictBody):
     emergency_contact: Optional[Short] = None
     mrn: Optional[Annotated[str, StringConstraints(max_length=64)]] = None
 
+    @model_validator(mode="after")
+    def _first_name_cannot_be_cleared(self):
+        if "first_name" in self.model_fields_set and self.first_name is None:
+            raise ValueError("first_name cannot be cleared")
+        return self
+
     def changes(self) -> Dict[str, object]:
-        """Fields the client sent with a value. A null is ignored (never clears a field); send "" to clear text."""
-        return {k: v for k, v in self.model_dump(exclude_unset=True).items() if v is not None}
+        """Only the fields the client sent. An explicit null clears that field (first_name excepted)."""
+        return self.model_dump(exclude_unset=True)
 
 
 class PatientBody(PatientUpdate):

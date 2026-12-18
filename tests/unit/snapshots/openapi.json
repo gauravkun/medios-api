@@ -1401,7 +1401,7 @@
    },
    "PatientUpdate": {
     "additionalProperties": false,
-    "description": "PATCH body: every field optional, so a client can send only what changed.",
+    "description": "PATCH body: every field optional, so a client can send only what changed; null clears a field.",
     "properties": {
      "address": {
       "anyOf": [
