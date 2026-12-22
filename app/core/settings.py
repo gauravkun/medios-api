@@ -18,7 +18,8 @@ import re
 import secrets
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Literal, Optional
+from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -29,6 +30,8 @@ MIN_SECRET_CHARS = 32
 _PROFILE = re.compile(r"[a-z0-9_-]{1,32}")  # also keeps the profile name from escaping config/profiles/
 _ALIASES = {"prod": "production", "dev": "development"}
 _LOCALHOST_ONLY = r"http://localhost(:\d+)?|http://127\.0\.0\.1(:\d+)?"
+VisionProvider = Literal["anthropic", "medgemma"]
+MEDGEMMA_IMAGE_TOKENS = (70, 140, 280, 560, 1120)  # the budgets the model was built for
 
 
 def _csv(value: Any) -> Any:
@@ -60,6 +63,16 @@ class Settings(BaseSettings):
     ocr_model: Optional[str] = None  # unset: same as llm_model
     llm_max_tokens: int = Field(4096, ge=1, le=64000)
 
+    # Which provider reads each kind of document (ADR-032). MedGemma runs on any OpenAI-compatible server.
+    vision_provider_prescription: VisionProvider = "anthropic"
+    vision_provider_lab_report: VisionProvider = "anthropic"
+    vision_provider_ecg: VisionProvider = "anthropic"
+    medgemma_base_url: Optional[str] = None  # up to and including /v1
+    medgemma_api_key: Optional[SecretStr] = None
+    medgemma_model: str = Field("google/medgemma-2-E4B-it", min_length=1)
+    medgemma_timeout_seconds: float = Field(90, ge=1, le=600)
+    medgemma_image_tokens: Optional[int] = None  # unset: not sent, because only vLLM knows the field
+
     google_client_id: Annotated[list[str], NoDecode] = []  # web, iOS and Android client ids
     admin_emails: Annotated[list[str], NoDecode] = []
     cors_origins: Annotated[list[str], NoDecode] = []
@@ -88,7 +101,15 @@ class Settings(BaseSettings):
         parts = _csv(value)
         return [p.lower() for p in parts] if isinstance(parts, list) else parts
 
-    @field_validator("anthropic_api_key", "signed_url_secret", "ocr_model", mode="before")
+    @field_validator(
+        "anthropic_api_key",
+        "signed_url_secret",
+        "ocr_model",
+        "medgemma_base_url",
+        "medgemma_api_key",
+        "medgemma_image_tokens",
+        mode="before",
+    )
     @classmethod
     def _empty_is_unset(cls, value: Any) -> Any:
         return _blank_to_none(value)
@@ -114,6 +135,29 @@ class Settings(BaseSettings):
             # links that live about two minutes.
             self.signed_url_secret = SecretStr(secrets.token_urlsafe(48))
         return self
+
+    @model_validator(mode="after")
+    def _medgemma_rules(self) -> Settings:
+        if self.medgemma_image_tokens not in (None, *MEDGEMMA_IMAGE_TOKENS):
+            raise ValueError(f"MEDGEMMA_IMAGE_TOKENS must be one of {MEDGEMMA_IMAGE_TOKENS}")
+        tasks = [name.upper() for name, value in self.vision_providers.items() if value == "medgemma"]
+        if not tasks:
+            return self
+        used_by = ", ".join(f"VISION_PROVIDER_{task}" for task in tasks)
+        url = urlsplit(self.medgemma_base_url or "")
+        if url.scheme not in ("http", "https") or not url.hostname:
+            raise ValueError(f"MEDGEMMA_BASE_URL (http or https) is required because {used_by} is medgemma")
+        if self.is_production and url.scheme != "https":
+            raise ValueError("MEDGEMMA_BASE_URL must use https when APP_ENV=production: it carries patient documents")
+        return self
+
+    @property
+    def vision_providers(self) -> dict[str, VisionProvider]:
+        return {
+            "prescription": self.vision_provider_prescription,
+            "lab_report": self.vision_provider_lab_report,
+            "ecg": self.vision_provider_ecg,
+        }
 
     @property
     def is_production(self) -> bool:
