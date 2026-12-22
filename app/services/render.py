@@ -7,6 +7,7 @@ messages can quote the document.
 from __future__ import annotations
 
 import base64
+import re
 from dataclasses import dataclass, field
 
 import pymupdf
@@ -19,9 +20,17 @@ MAX_PHOTO_BYTES = 7_000_000  # the Claude API takes 10 MB of base64 per image
 MAX_PIXELS = 65_000_000  # a 64 megapixel phone photo; more is refused before anything is decoded
 JPEG_QUALITY = 90
 
-BAD_IMAGE = "The image could not be opened. Please take the photo again."
-BAD_PDF = "The PDF could not be opened. It may be damaged."
-NO_PAGE = "No page of the PDF could be opened. It may be damaged, or scanned at too high a resolution."
+# A file that somebody sent cannot be photographed again, but what the phone shows of it can be sent.
+BAD_IMAGE = "The image could not be opened in full. Please take the photo again, or upload a screenshot of the picture."
+BAD_PDF = "The PDF could not be opened. It may be damaged. Please upload photos or screenshots of its pages instead."
+NO_PAGE = (
+    "No page of the PDF could be opened in full. It may be damaged, or scanned at too high a resolution. "
+    "Please upload photos or screenshots of its pages instead."
+)
+CUT_OFF = (
+    "The end of the PDF is missing, so pages may be lost. "
+    "Please upload it again, or upload photos or screenshots of its pages."
+)
 TOO_LARGE = "The image is too large to read. Please upload a smaller one."
 
 # MuPDF fills whatever it cannot load with blank space and carries on, so a page with missing results would pass for
@@ -36,7 +45,15 @@ _LOST = (
     "no XObject subtype",
     "cannot find XObject",
     "ignoring rest of page",
+    "Ignoring error during interpretation",
+    "cannot decode",
+    "unknown colorspace",
+    "error: image ",  # "syntax error: image width is zero (or less)", "limit error: image is too large"
+    "ignoring XObject with unknown subtype",
+    "cannot draw text",
 )
+
+_OBJECT = re.compile(rb"\d\s+obj\b")
 
 pymupdf.TOOLS.mupdf_display_errors(False)
 
@@ -81,7 +98,7 @@ def _photo(content: bytes, media_type: str) -> PageImage:
                 pymupdf.Pixmap(content)  # decoded only to notice an upload that was cut off
                 image = PageImage(1, media_type, base64.b64encode(content).decode())
             else:
-                image = _draw(page, 1, min(side, MAX_PHOTO_SIDE))
+                image = _jpeg(_draw(page, min(side, MAX_PHOTO_SIDE)), 1)
             _refuse_partial()
             return image
     except Unreadable:
@@ -91,6 +108,11 @@ def _photo(content: bytes, media_type: str) -> PageImage:
 
 
 def _pdf(content: bytes) -> Document:
+    # Changes are added at the end of a PDF, each closed by its own "startxref". Objects after the last one belong to a
+    # change that was cut off, and MuPDF would silently show the older version without the added pages.
+    end = content.rfind(b"startxref")
+    if end >= 0 and _OBJECT.search(content, end):
+        raise Unreadable(CUT_OFF)
     try:
         doc = pymupdf.open(stream=content, filetype="pdf")
     except Exception as ex:
@@ -110,6 +132,7 @@ def _pdf(content: bytes) -> Document:
                 pages.append(_pdf_page(doc, number))
             except Exception as ex:  # one damaged page must not lose the others; the caller reports it as unread
                 problems.append(type(ex).__name__)
+            pymupdf.TOOLS.store_shrink(100)  # else the decoded pictures of all pages pile up, to 256 MB
         if not pages:
             raise Unreadable(NO_PAGE)
         return Document(doc.page_count, pages, problems)
@@ -119,9 +142,11 @@ def _pdf_page(doc: pymupdf.Document, number: int) -> PageImage:
     pymupdf.TOOLS.reset_mupdf_warnings()  # before the page is opened: that can already report it missing
     page = doc[number - 1]
     _refuse_huge(page)
-    image = _draw(page, number, PDF_PAGE_SIDE)
+    picture = _draw(page, PDF_PAGE_SIDE)
     _refuse_partial()
-    return image
+    if page.get_images() and not page.get_image_info() and _one_colour(picture):
+        raise ValueError("the picture on the page was not drawn")
+    return _jpeg(picture, number)
 
 
 def _refuse_partial() -> None:
@@ -136,8 +161,16 @@ def _refuse_huge(page: pymupdf.Page) -> None:
         raise Unreadable(TOO_LARGE)
 
 
-def _draw(page: pymupdf.Page, number: int, side: int) -> PageImage:
+def _one_colour(picture: pymupdf.Pixmap) -> bool:
+    pixels = picture.samples
+    return pixels.count(pixels[:1]) == len(pixels)
+
+
+def _draw(page: pymupdf.Page, side: int) -> pymupdf.Pixmap:
     scale = side / max(page.rect.width, page.rect.height)
-    picture = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+    return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+
+
+def _jpeg(picture: pymupdf.Pixmap, number: int) -> PageImage:
     data = picture.tobytes("jpeg", jpg_quality=JPEG_QUALITY)
     return PageImage(number, "image/jpeg", base64.b64encode(data).decode())

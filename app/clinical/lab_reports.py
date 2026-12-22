@@ -7,8 +7,10 @@ and left out, so the doctor knows to look at the original.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from itertools import combinations
 from typing import Annotated, Any, Literal, Optional
 
 from pydantic import (
@@ -155,11 +157,16 @@ def parse_page(raw: str) -> Optional[PageRead]:
     return page
 
 
-def _one_laboratory(names: list[str]) -> bool:
-    """The same name read a little differently on another page ("Test Lab", "TEST LAB Pvt. Ltd.") is one laboratory."""
-    plain = ["".join(c for c in name.casefold() if c.isalnum()) for name in names]
-    shortest = min(plain, key=len, default="")
-    return all(shortest in name for name in plain)
+def _words(name: str) -> list[str]:
+    # By category and not isalnum(), which is false for the vowel signs of Hindi and other Indian scripts.
+    return "".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in name.casefold()).split()
+
+
+def _same_laboratory(one: str, other: str) -> bool:
+    """The same name read a little differently on another page ("Test Lab", "TEST LAB Pvt. Ltd.") is one laboratory:
+    the shorter name is whole words of the longer one."""
+    short, words = sorted((_words(one), _words(other)), key=lambda w: len("".join(w)))
+    return "".join(short) in {"".join(words[i:j]) for i, j in combinations(range(len(words) + 1), 2)}
 
 
 def merge(pages: dict[int, PageRead]) -> tuple[dict, int]:
@@ -172,10 +179,11 @@ def merge(pages: dict[int, PageRead]) -> tuple[dict, int]:
 
     report: dict[str, Any] = {"title": next(iter(printed("title")), None)}
     # Two reports in one file: results must not end up under the wrong laboratory or date, so the doctor fills them in.
-    several = not _one_laboratory(printed("lab_name"))
+    labs = [name for name in printed("lab_name") if _words(name)]  # "-" or "***" is not a name
+    several = not all(_same_laboratory(one, other) for one, other in combinations(labs, 2))
     unread += several
     for name in ("lab_name", "report_date", "collected_date"):
-        values = printed(name)
+        values = labs if name == "lab_name" else printed(name)
         ambiguous = name != "lab_name" and len(values) > 1
         report[name] = values[0] if values and not several and not ambiguous else None
         unread += ambiguous

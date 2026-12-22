@@ -183,6 +183,32 @@ def test_two_laboratories_in_one_file_are_two_reports():
     assert [(r["name"], r["page"]) for r in report["results"]] == [("Hb", 1), ("HIV", 2)]
 
 
+@pytest.mark.parametrize(
+    ("names", "laboratory"),
+    [
+        (["Dr Lal PathLabs", "Thyrocare", "-"], None),  # "-" is part of every name once the signs are gone
+        (["Lab", "Star Lab", "City Lab"], None),
+        (["SRL", "SRL Diagnostics", "Apollo"], None),
+        (["City Lab", "City Lab, Pune", "City Lab, Mumbai"], None),
+        (["Metro", "Metropolis Healthcare"], None),
+        (["लाल पैथलैब", "थायरोकेयर"], None),
+        (["-", "Star Lab"], "Star Lab"),
+        (["Medical Laboratory", "Diagnostic Centre"], None),
+        (["Lab 1", "Lab 2"], None),
+        (["Dr Lal PathLabs", "DR. LAL PATH LABS LTD"], "Dr Lal PathLabs"),
+        (["S.R.L. Diagnostics", "SRL Diagnostics"], "S.R.L. Diagnostics"),
+        (["City Lab", "City Lab,Pune"], "City Lab"),
+    ],
+)
+def test_results_of_different_laboratories_are_never_joined(names, laboratory):
+    pages = {n: page([{"name": "Hb"}], lab_name=name) for n, name in enumerate(names, 1)}
+    pages[1].fields["report_date"] = "2026-03-01"
+    report, unread = L.merge(pages)
+    assert (report["lab_name"], report["report_date"], unread) == (
+        (laboratory, "2026-03-01", 0) if laboratory else (None, None, 1)
+    )
+
+
 def test_numbers_are_kept_as_the_model_wrote_them():
     raw = '{"results": [{"name": "A", "value": 13.50}, {"name": "B", "value": 0.00005}, {"name": "C", "value": NaN}]}'
     read = L.parse_page(raw)

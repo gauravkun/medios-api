@@ -147,8 +147,12 @@ One reader service with a provider per task, so MedGemma can replace Claude by c
 - `POST /medications/extract` `{attachment_id}`: photo or PDF -> `{medications, pages, pages_failed, items_unread,
   reader}`. `pages` is the page count, `pages_failed` the page numbers that could not be read, `items_unread` how many
   medicines were seen but left out as illegible, `reader` = `{provider, model}`. A drafted medicine may have only a brand
-  name. PDFs up to 10 pages. A page counts as failed when part of it was lost (a cut-off or damaged file). Files are
-  opened in a separate process with a limit of 60 seconds (ADR-033).
+  name. PDFs up to 10 pages. A page counts as failed when part of it was lost (a cut-off or damaged file, a picture or text
+  that could not be drawn). A PDF whose last change was cut off is refused with 400, because pages added later would be
+  missing without notice.
+- Files are opened in a separate process with a limit of 60 seconds from when the process is ready (ADR-033). A doctor's
+  files are opened one at a time. A file whose turn does not come within 75 seconds gets 429 (the doctor's own earlier
+  file is still open) or 503 (server busy), each with a message the app can show.
 - `POST /clinical/lab-reports/read` `{attachment_id}` -> a **draft** `{report, pages, pages_failed, items_unread, reader}`; nothing
   saved.
 - `POST /clinical/lab-reports` (doctor-confirmed) `{patient_id, encounter_id?, attachment_id?, reader?, title, lab_name,
@@ -156,9 +160,15 @@ One reader service with a provider per task, so MedGemma can replace Claude by c
   total}`;
   `GET /clinical/lab-reports/{id}`; `POST /clinical/lab-reports/{id}/retract` `{reason}`.
 - A file with results of two laboratories, or with two dates, leaves the laboratory and/or dates empty and counts it in
-  `items_unread`, so the doctor fills them in. Numbers are kept as printed ("13.50").
-- ECG: three readings are merged. ST elevation, ST depression, T-wave inversion and urgent flags that any reading reported
-  are kept, and `consensus.disagreement` is true when the readings differ on any of them.
+  `items_unread`, so the doctor fills them in. Names are compared as whole words, every page with every other. Numbers are kept as printed ("13.50").
+- ECG: three readings are merged. ST elevation, ST depression, T-wave inversion, urgent flags, other findings and
+  limitations that any reading reported are kept, with the worst image quality of the three. `consensus.disagreement` is true,
+  and `consensus.note` says why, when the readings differ on the rhythm, those changes, the flags, conduction, or on
+  whether the tracing could be assessed. ST segments that most readings could not assess are `assessable: false`.
+- The free wording of a reading is searched for ST elevation and ischaemic changes too (`app/services/ecg_text.py`). A denied
+  finding raises no flag ("No ST elevation, ST depression or T-wave inversion"); where the wording leaves doubt, it does.
+- `PATCH /ecg/{id}/structured` with no values at all takes the clinician's reading back: no values, no text, and the study
+  waits for review again (a rejected one stays rejected).
 - `POST /ecg/analyze` uses the ECG provider and records which provider and model read the tracing. If the encounter was
   completed or removed while the tracing was being read, the study is stored on the patient only (`encounter_id: null`).
 - Abnormal flags are stored only as printed on the report. Nothing is interpreted.

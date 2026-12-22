@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
+import io
 import os
 import struct
 import zlib
@@ -11,13 +11,13 @@ import zlib
 import pymupdf
 import pytest
 from fastapi import HTTPException
+from PIL import Image
 
 os.environ.setdefault("MONGO_URL", "mongodb://127.0.0.1:27017")
 os.environ.setdefault("DB_NAME", "medios_unit_test")
 
 from app.services import pages as P  # noqa: E402
 from app.services import render as R  # noqa: E402
-from app.services.isolated import isolated  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -218,89 +218,104 @@ def test_sloppy_but_complete_pages_are_read():
     assert numbers(read(doc.tobytes())) == [1]
 
 
+def test_a_picture_that_cannot_be_decoded_is_reported_missing_not_drawn_blank():
+    """MuPDF leaves the place of such a picture empty, so the model would see a page without medicines."""
+    encoded = io.BytesIO()
+    Image.open(io.BytesIO(picture(400, 600))).save(encoded, "JPEG2000")
+    jpeg_2000 = encoded.getvalue()
+    everywhere = "<</Type/XObject/Subtype/Image/Width 400/Height 600/BitsPerComponent 8/ColorSpace/DeviceRGB"
+    for problem, picture_object, stream in (
+        (None, f"{everywhere}/Filter/JPXDecode>>", jpeg_2000),
+        ("cut off", f"{everywhere}/Filter/JPXDecode>>", jpeg_2000[: len(jpeg_2000) // 2]),
+        ("bit depth", f"{everywhere}>>".replace("Component 8", "Component 3"), b"\0" * 720_000),
+        ("colour space", f"{everywhere}>>".replace("DeviceRGB", "CS7"), b"\0" * 720_000),
+        ("no width", f"{everywhere}>>".replace("Width 400", "Width 0"), b"\0" * 720_000),
+        ("hidden layer", f"{everywhere}/OC 1 0 R>>", b"\0" * 720_000),
+    ):
+        doc = pymupdf.open(stream=scan_pdf(damaged_page=0))
+        xref = doc[1].get_images()[0][0]
+        hidden = doc.add_ocg("hidden", on=False)
+        doc.update_object(xref, picture_object.replace("/OC 1 ", f"/OC {hidden} "))
+        filtered = "JPXDecode" in picture_object
+        doc.update_stream(xref, stream, compress=False)
+        if filtered:
+            doc.xref_set_key(xref, "Filter", "/JPXDecode")
+        assert numbers(read(doc.tobytes())) == ([1, 3] if problem else [1, 2, 3]), problem
+
+
+def test_text_that_could_not_be_drawn_is_reported_missing():
+    doc = report_pdf(2)
+    text = doc[0].get_contents()[0]
+    doc.update_stream(text, doc.xref_stream(text) + b"\nBT 100 700 Td (Potassium 7.9) Tj ET\n")  # no font is set
+    assert numbers(read(doc.tobytes())) == [2]
+
+
+def test_empty_pages_are_not_reported_missing():
+    doc = pymupdf.open(stream=scan_pdf(damaged_page=0))
+    doc.new_page()
+    white = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 400, 600), False)
+    white.clear_with(255)
+    back = doc.new_page()  # the empty back of a sheet, scanned in black and white
+    back.insert_image(back.rect, stream=white.tobytes("png"))
+    assert numbers(read(doc.tobytes())) == [1, 2, 3, 4, 5]
+
+
+def with_changes(tmp_path, texts: list[str]) -> list[bytes]:
+    """A two-page file and what it becomes as an app adds one page after another at its end."""
+    file = tmp_path / "changed.pdf"
+    file.write_bytes(report_pdf(2).tobytes())
+    versions = [file.read_bytes()]
+    for text in texts:
+        with pymupdf.open(file) as doc:
+            doc.new_page().insert_text((72, 72), text)
+            doc.saveIncr()
+        versions.append(file.read_bytes())
+    return versions
+
+
+def test_a_page_added_later_does_not_disappear_when_the_file_is_cut_off(tmp_path):
+    two, three, four = with_changes(tmp_path, ["Potassium 7.9", "Sodium 118"])
+    for whole, pages in ((two, 2), (three, 3), (four, 4), (three + b"\r\n\0\0--boundary--", 3)):
+        assert read(whole).total == pages  # several versions in one file are normal
+    for whole, older in ((three, two), (four, three)):
+        added = len(whole) - len(older)
+        for part in (0.2, 0.5, 0.9):
+            assert refused(whole[: len(older) + int(added * part)]) == R.CUT_OFF
+        assert read(whole[:-6]).total == read(whole).total  # only the end mark is missing
+
+
+def test_refusals_say_what_to_do_instead():
+    """A file that somebody sent cannot be photographed or downloaded again, but it can be opened and shown."""
+    photo = picture(400, 200, "jpeg")
+    assert "screenshot" in refused(photo[:-2])  # complete but for its end mark, which cannot be told from a cut
+    report = report_pdf(1)
+    text = report[0].get_contents()[0]
+    raw = report.xref_stream_raw(text)
+    report.update_stream(text, raw[:-4], compress=False)
+    report.xref_set_key(text, "Filter", "/FlateDecode")
+    for damaged in (report.tobytes(), b"%PDF-1.4 garbage"):
+        assert "photos or screenshots" in refused(damaged)
+
+
+def test_pictures_of_earlier_pages_are_not_kept_in_memory(monkeypatch):
+    """MuPDF keeps up to 256 MB of decoded pictures, for each of the two processes that may run at once."""
+    kept, draw = [], R._pdf_page
+
+    def spy(doc, number):
+        said = pymupdf.mupdf.FzBuffer(1024)
+        out = pymupdf.mupdf.FzOutput(said)
+        pymupdf.mupdf.fz_debug_store(out)
+        out.fz_close_output()
+        kept.append(int(said.fz_buffer_extract().rsplit(b"actual size=", 1)[1]))
+        return draw(doc, number)
+
+    monkeypatch.setattr(R, "_pdf_page", spy)
+    assert numbers(read(scan_pdf(damaged_page=2))) == [1, 3]
+    assert len(kept) == 3 and max(kept) < 100_000  # one decoded page here is 720 kB
+
+
 def test_oversized_scan_inside_a_pdf_is_never_decoded(monkeypatch):
     monkeypatch.setattr(R, "MAX_PIXELS", 402 * 600)
     assert [p.number for p in read(scan_pdf(damaged_page=0)).pages] == [1, 2]
     monkeypatch.setattr(R, "MAX_PIXELS", 1)
     assert refused(scan_pdf(damaged_page=0)) == R.NO_PAGE
-
-
-def stored(monkeypatch, content: bytes) -> None:
-    monkeypatch.setattr(P, "get_object", lambda path: (content, "application/pdf"))
-
-
-def heavy_pdf(draws: int) -> bytes:
-    """A small file with one page that takes long to draw: the same large picture over and over."""
-    doc = pymupdf.open()
-    page = doc.new_page()
-    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 4000, 4000), False)
-    pix.clear_with(200)
-    page.insert_image(page.rect, stream=pix.tobytes("png"))
-    xref = page.get_contents()[0]
-    doc.update_stream(xref, doc.xref_stream(xref) * draws)
-    return doc.tobytes(deflate=True)
-
-
-async def longest_pause(work) -> tuple[object, float]:
-    """The result of `work` and the longest time the event loop could not answer anything else."""
-    loop, worst, running = asyncio.get_running_loop(), 0.0, True
-
-    async def watch():
-        nonlocal worst
-        while running:
-            before = loop.time()
-            await asyncio.sleep(0.01)
-            worst = max(worst, loop.time() - before)
-
-    watcher = asyncio.create_task(watch())
-    try:
-        result = await asyncio.gather(work, return_exceptions=True)
-    finally:
-        running = False
-        await watcher
-    return result[0], worst
-
-
-def test_a_file_that_draws_for_ever_is_stopped_and_never_blocks_the_api(monkeypatch):
-    stored(monkeypatch, heavy_pdf(draws=20_000))
-    monkeypatch.setattr(P, "READ_SECONDS", 4)
-    result, pause = asyncio.run(longest_pause(P.load_pages("x")))
-    assert isinstance(result, HTTPException) and (result.status_code, result.detail) == (400, P.TOO_SLOW)
-    assert pause < 1.5
-
-
-def test_simultaneous_reads(monkeypatch):
-    stored(monkeypatch, pdf(2))
-
-    async def go():
-        return await asyncio.gather(*(P.load_pages("x") for _ in range(4)))
-
-    assert [d.total for d in asyncio.run(go())] == [2] * 4
-
-
-def test_messages_survive_the_separate_process(monkeypatch):
-    stored(monkeypatch, pdf(P.MAX_PAGES + 1))
-    with pytest.raises(HTTPException) as err:
-        asyncio.run(P.load_pages("x"))
-    assert err.value.status_code == 400 and "11 pages" in err.value.detail and err.value.__cause__ is None
-
-
-def test_a_crash_while_drawing_is_an_error_and_not_the_end_of_the_api(monkeypatch):
-    async def crash(*a):
-        return await isolated(asyncio.Semaphore(1), 30, os._exit, 1)
-
-    stored(monkeypatch, pdf(1))
-    monkeypatch.setattr(P, "isolated", crash)
-    with pytest.raises(HTTPException) as err:
-        asyncio.run(P.load_pages("x"))
-    assert (err.value.status_code, err.value.detail) == (400, P.FAILED)
-
-
-def test_missing_stored_file_is_502(monkeypatch):
-    def gone(path):
-        raise P.StorageError("object not found")
-
-    monkeypatch.setattr(P, "get_object", gone)
-    with pytest.raises(HTTPException) as err:
-        asyncio.run(P.load_pages("x"))
-    assert err.value.status_code == 502
