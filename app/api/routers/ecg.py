@@ -1,7 +1,6 @@
 """Cardiology presentations and ECG analysis / review routes."""
 
 import asyncio
-import re
 import uuid
 from typing import Any, Dict, Optional
 
@@ -17,6 +16,7 @@ from app.data import cardio_data
 from app.schemas.request_bodies import EcgAnalyzeBody, EcgReviewBody, EcgStructuredBody
 from app.services.ai import ai_generate, parse_json
 from app.services.audit import log_audit
+from app.services.ecg_text import is_blank, leads_in, says_nothing
 from app.services.encounter_lock import ensure_unlocked, lock_info
 from app.services.pages import load_pages
 from app.services.usage import check_and_increment_usage
@@ -38,44 +38,6 @@ async def cardio_schema(pid: str, user: CurrentUser):
     return s
 
 
-_LEAD = re.compile(r"(?<![A-Za-z0-9])(?:V[1-6]|aV[RLF]|I{1,3})(?![A-Za-z0-9])", re.I)
-_RANGE = re.compile(r"\s*(?:-|–|—|to|through)\s*", re.I)
-_BARE_DIGIT = re.compile(r"(V[1-6]\s*(?:,|/|&|and|-|–|—|to|through)\s*)([1-6])(?![\w.]|\s*mm)", re.I)  # "V1-4", "V1, 2"
-_NEGATIVE = re.compile(
-    r"\W*(?:no|none|nil|not|absent|false|negative|without|n/?a)\b(?!.*\b(?:but|except|only)\b)", re.I
-)
-_NOT_SEEN = re.compile(r"\b(?:normal|isoelectric|unknown|unclear|cannot|unable)\b", re.I)
-_NOTHING = re.compile(r"\W*(?:no|none|nil|n/?a|false|null)?\W*", re.I)
-_LEAD_NAMES = {lead.upper(): lead for lead in cardio_data.ECG_LEADS}
-
-
-def _named_leads(clause: str) -> list[str]:
-    while (longer := _BARE_DIGIT.sub(r"\1V\2", clause)) != clause:
-        clause = longer
-    order, end = cardio_data.ECG_LEADS, 0
-    found: list[str] = []
-    for match in _LEAD.finditer(clause):
-        lead = _LEAD_NAMES[match[0].upper()]
-        if found and _RANGE.fullmatch(clause[end : match.start()]):
-            first, last = sorted((order.index(found[-1]), order.index(lead)))
-            if min(first // 3, 2) == min(last // 3, 2):  # both limb, both augmented or both chest leads
-                found += order[first + 1 : last]
-        found.append(lead)
-        end = match.end()
-    return found
-
-
-def _leads(value: Any) -> list[str]:
-    """The leads in whatever the model wrote. Text that names none is kept as it is unless it says there is nothing:
-    ST elevation in "inferior leads" must still raise the urgent flag."""
-    if isinstance(value, list):
-        return list(dict.fromkeys(lead for item in value for lead in _leads(item)))
-    text = "leads not named" if value is True else str(value or "").strip()
-    clauses = [c for c in re.split(r"[;\n]|\.\s", text) if c.strip() and not _NEGATIVE.match(c)]
-    named = list(dict.fromkeys(lead for clause in clauses for lead in _named_leads(clause)))
-    return named or ([text] if clauses and not _NOT_SEEN.search(text) else [])
-
-
 def _tidy(parsed: Any) -> Optional[dict]:
     """Model output is untrusted: the consensus and the safety net below crash, or read a text letter by letter, when
     a model answers with null or text where a list or an object belongs. What it said is kept, only in that shape."""
@@ -86,12 +48,13 @@ def _tidy(parsed: Any) -> Optional[dict]:
         ischemia = given if isinstance(given, dict) else {"summary": str(given)} if given else {}
         for key in ("st_elevation_leads", "st_depression_leads", "t_inversion_leads"):
             if key in ischemia:
-                ischemia[key] = _leads(ischemia[key])
+                ischemia[key] = leads_in(ischemia[key])
         parsed["ischemia"] = ischemia
     for key in ("urgent_flags", "other_findings"):
         if parsed.get(key):
             items = parsed[key] if isinstance(parsed[key], list) else [parsed[key]]
-            parsed[key] = [str(x) for x in items if x and not _NOTHING.fullmatch(str(x))]
+            empty = says_nothing if key == "urgent_flags" else is_blank
+            parsed[key] = [str(x) for x in items if x and not empty(str(x))]
     rhythm = parsed.get("rhythm")
     if rhythm is not None and not isinstance(rhythm, str):
         parsed["rhythm"] = ", ".join(map(str, rhythm)) if isinstance(rhythm, list) else str(rhythm)
@@ -253,14 +216,17 @@ async def ecg_structured(eid: str, body: EcgStructuredBody, user: CurrentUser):
         raise HTTPException(status_code=404, detail="ECG not found")
     await ensure_unlocked(user["user_id"], s.get("encounter_id"), outlives_encounter=True)
     data = body.dict(exclude_none=True)
-    note = cardio_data.render_structured_ecg_note(data)
+    changed_leads = [lead for lead, change in (data.get("st_grid") or {}).items() if change != "ISO"]
+    entered = bool(changed_leads) or any(value != "" for key, value in data.items() if key != "st_grid")
+    # Clearing every value takes the clinician's reading back: the ECG is not a confirmed one with an empty note.
+    withdrawn = "CLINICIAN_REJECTED" if s.get("review_status") == "CLINICIAN_REJECTED" else "CLINICIAN_REVIEW_PENDING"
     await db.ecg_studies.update_one(
         {"id": eid},
         {
             "$set": {
-                "clinician_structured": data,
-                "clinician_interpretation": note,
-                "review_status": "CLINICIAN_CONFIRMED",
+                "clinician_structured": data if entered else None,
+                "clinician_interpretation": cardio_data.render_structured_ecg_note(data) if entered else None,
+                "review_status": "CLINICIAN_CONFIRMED" if entered else withdrawn,
                 "reviewed_by": user.get("name"),
                 "reviewed_at": iso(),
                 "updated_at": iso(),

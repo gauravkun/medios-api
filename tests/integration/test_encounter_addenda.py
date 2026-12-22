@@ -296,3 +296,25 @@ def test_neuro_rejects_bad_input(people, bad):
     d = people[0]
     eid = d.encounter(None)
     assert d.call("PUT", f"/clinical/encounters/{eid}/neuro", json=bad).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [("CLINICIAN_REVIEW_PENDING",) * 2, ("CLINICIAN_REJECTED",) * 2, ("CLINICIAN_EDITED", "CLINICIAN_REVIEW_PENDING")],
+)
+def test_clearing_every_ecg_value_is_not_a_confirmation(people, before, after):
+    d = people[0]
+    ecg = {"id": f"clear_{d.uid}_{before}", "owner_id": d.uid, "patient_id": d.patient(), "encounter_id": None}
+    mdb.ecg_studies.insert_one({**ecg, "deleted_at": None, "created_at": "2026", "review_status": before})
+    url = f"/ecg/{ecg['id']}/structured"
+    kept = d.ok("PATCH", url, json={"rate_bpm": 0, "st_grid": {"II": "ISO"}})
+    assert (kept["review_status"], kept["clinician_structured"]["st_grid"]) == ("CLINICIAN_CONFIRMED", {"II": "ISO"})
+    mdb.ecg_studies.update_one({"id": ecg["id"]}, {"$set": {"review_status": before}})
+    for empty in ({}, {"st_grid": {}}, {"st_grid": {"II": "ISO"}, "rhythm": ""}):
+        got = d.ok("PATCH", url, json=empty)
+        assert (got["review_status"], got["clinician_structured"], got["clinician_interpretation"]) == (
+            after,
+            None,
+            None,
+        )
+        mdb.ecg_studies.update_one({"id": ecg["id"]}, {"$set": {"review_status": before}})

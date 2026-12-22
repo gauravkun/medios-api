@@ -114,10 +114,11 @@ async def generate_document(body: GenerateBody, user: CurrentUser):
         )
         ecg_txt = ""
         if ecg:
-            ai = ecg.get("ai_interpretation") or {}
-            ecg_txt = "\n\nCLINICIAN-APPROVED ECG INTERPRETATION:\n" + (
-                ecg.get("clinician_interpretation") or ai.get("rapid_read") or ""
-            )
+            read = ecg.get("clinician_interpretation")
+            if not read and ecg["review_status"] == "CLINICIAN_CONFIRMED":  # agreed with the reading as it was
+                read = (ecg.get("ai_interpretation") or {}).get("rapid_read")
+            if read:
+                ecg_txt = f"\n\nCLINICIAN-APPROVED ECG INTERPRETATION:\n{read}"
         prompt = (
             f"Generate a CARDIOVASCULAR HISTORY note from the structured data below."
             f"{ecg_txt}\n\nSTRUCTURED DATA:\n{structured}"

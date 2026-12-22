@@ -8,6 +8,11 @@ Design principles (per product spec):
 - Schemas are served on demand per presentation (never bundled client-side).
 """
 
+import re
+from collections import Counter
+
+from app.services.ecg_text import ECG_LEADS, mentions
+
 # ---- field builders ----
 
 
@@ -721,44 +726,6 @@ _ISCH_HINTS = (
     "wellens",
     "de winter",
 )
-_NEG_WORDS = (
-    "no ",
-    "non",
-    "not ",
-    "without",
-    "isoelectric",
-    "absent",
-    "absence",
-    "denies",
-    "unremarkable",
-    "no significant",
-    "no convincing",
-    "no obvious",
-    "cannot",
-    "not assessable",
-    "not identified",
-    "n't",
-)
-
-
-def _positive_mention(text: str, hints) -> bool:
-    """True only if a hint appears in a clause that is NOT negated. Splits the text into
-    clauses on sentence/clause boundaries and checks each hint occurrence's local context
-    so that 'no significant ST elevation' does not count as a positive finding."""
-    import re
-
-    clauses = re.split(r"[.;:\n]|,\s", text.lower())
-    for cl in clauses:
-        for h in hints:
-            idx = cl.find(h)
-            if idx == -1:
-                continue
-            # look at the words immediately preceding the hint in this clause
-            preceding = cl[:idx]
-            if any(neg in preceding[-24:] for neg in _NEG_WORDS):
-                continue
-            return True
-    return False
 
 
 def enforce_ischemia_safety(interp: dict):
@@ -769,7 +736,8 @@ def enforce_ischemia_safety(interp: dict):
     if not isinstance(interp, dict):
         return interp
     flags = list(interp.get("urgent_flags") or [])
-    flags_blob = " ".join(str(f) for f in flags).lower()
+    # An old scar among the flags does not stand for a change seen on this ECG.
+    current = [str(f) for f in flags if not re.search(r"\b(?:old|prior|previous|chronic|healed|scar)\b", str(f), re.I)]
     isch = interp.get("ischemia") or {}
     ste_leads = isch.get("st_elevation_leads") or []
     std_leads = isch.get("st_depression_leads") or []
@@ -784,8 +752,8 @@ def enforce_ischemia_safety(interp: dict):
     summary_hints = [h for h in _ISCH_HINTS if not h.startswith("isch")]
     assessable = isch.get("assessable", True)
 
-    def _has(sub):
-        return sub in flags_blob
+    def _has(*found: str) -> bool:
+        return any(mentions(flag, found) for flag in current)
 
     if ste_leads:
         terr = f" ({territory})" if territory and territory.lower() not in ("none", "none identified") else ""
@@ -795,14 +763,14 @@ def enforce_ischemia_safety(interp: dict):
         )
         if not _has("st elevation"):
             flags.insert(0, msg)
-    elif assessable and _positive_mention(f"{text_blob}. {summary}", _STE_HINTS) and not _has("st elevation"):
+    elif assessable and mentions(f"{text_blob}. {summary}", _STE_HINTS) and not _has("st elevation"):
         flags.insert(
             0,
             "ST elevation described on this ECG — features concerning for acute "
             "myocardial injury; immediate clinician assessment required",
         )
 
-    if (std_leads or ti_leads) and not _has("st depression") and not _has("ischem"):
+    if (std_leads or ti_leads) and not _has("st depression", "ischem"):
         parts = []
         if std_leads:
             parts.append(f"ST depression in {', '.join(str(l) for l in std_leads)}")
@@ -811,9 +779,8 @@ def enforce_ischemia_safety(interp: dict):
         flags.append(" and ".join(parts) + " — features that may reflect ischemia; clinician correlation required")
     elif (
         assessable
-        and (_positive_mention(text_blob, _ISCH_HINTS) or _positive_mention(summary, summary_hints))
-        and not _has("ischem")
-        and not _has("st depression")
+        and (mentions(text_blob, _ISCH_HINTS) or mentions(summary, summary_hints))
+        and not _has("st depression", "ischem")
         and not ste_leads
     ):
         flags.append("Repolarisation changes that may reflect ischemia — clinician correlation required")
@@ -826,14 +793,11 @@ def suggested_history_from_ecg(interp: dict):
     """Given an ECG interpretation dict, return targeted history suggestions."""
     if not interp:
         return []
-    blob = " ".join(
-        str(interp.get(k) or "")
-        for k in ["rhythm", "st_segments", "t_waves", "q_waves", "qt_ms", "qtc_ms", "conduction", "rapid_read"]
-    ).lower()
-    blob += " " + " ".join(str(x).lower() for x in (interp.get("other_findings") or []))
-    blob += " " + " ".join(str(x).lower() for x in (interp.get("urgent_flags") or []))
     isch = interp.get("ischemia") or {}
-    blob += " " + str(isch.get("summary") or "").lower() + " " + str(isch.get("territory") or "").lower()
+    keys = ("rhythm", "st_segments", "t_waves", "q_waves", "qt_ms", "qtc_ms", "conduction", "rapid_read")
+    texts = [interp.get(k) for k in keys] + [isch.get("summary"), isch.get("territory")]
+    texts += list(interp.get("other_findings") or []) + list(interp.get("urgent_flags") or [])
+    blob = ". ".join(str(x) for x in texts if x)  # as sentences: a "no" in one field does not cancel the next
     if isch.get("st_elevation_leads") or isch.get("st_depression_leads") or isch.get("t_inversion_leads"):
         blob += ". ischemia st elevation st depression."
     # QT numeric trigger
@@ -844,7 +808,7 @@ def suggested_history_from_ecg(interp: dict):
     for key, kws, title, asks in _SUGGESTED_RULES:
         if key in seen:
             continue
-        if _positive_mention(blob, kws):
+        if mentions(blob, kws):
             out.append({"finding": title, "ask": asks})
             seen.add(key)
     return out
@@ -864,9 +828,6 @@ ECG_COMPARE_SYSTEM = (
 # UNION the ST-elevation leads (maximise sensitivity — never drop a STEMI a
 # pass saw), and flag disagreement so the clinician reviews carefully.
 # ---------------------------------------------------------------------------
-
-# 12-lead order used across the structured entry + rendering.
-ECG_LEADS = ["I", "II", "III", "aVR", "aVL", "aVF", "V1", "V2", "V3", "V4", "V5", "V6"]
 
 _RHYTHM_CLASSES = [
     ("af", ["atrial fibrillation", "afib", "a-fib", "irregularly irregular"]),
@@ -896,9 +857,42 @@ _CHANGE_NAMES = {
 }
 
 
+_QUALITY = ("GOOD", "ACCEPTABLE", "LIMITED", "NON_DIAGNOSTIC")  # best to worst
+_CONDUCTION = {
+    "complete heart block": ("complete heart block", "third-degree", "third degree", "3rd degree", "complete av block"),
+    "second-degree block": ("second-degree", "second degree", "2nd degree", "mobitz", "wenckebach"),
+    "first-degree block": ("first-degree", "first degree", "1st degree"),
+    "left bundle branch block": ("lbbb", "left bundle"),
+    "right bundle branch block": ("rbbb", "right bundle"),
+    "fascicular block": ("fascicular", "hemiblock", "lafb", "lpfb"),
+    "pre-excitation": ("pre-excitation", "preexcitation", "delta wave", "wpw"),
+}
+
+
+def _grade(p: dict) -> str:
+    quality = p.get("quality")
+    grade = str((quality.get("grade") if isinstance(quality, dict) else quality) or "").upper()
+    return grade if grade in _QUALITY else ""
+
+
+def _every(passes: list[dict], key: str) -> list[str]:
+    """What any reading wrote under this key, each wording once."""
+    found: dict[str, str] = {}
+    for p in passes:
+        value = p.get(key)
+        for text in value if isinstance(value, list) else [value]:
+            if text:
+                found.setdefault(str(text).strip().lower(), str(text))
+    return list(found.values())
+
+
+def _ischemia(p: dict) -> dict:
+    return p.get("ischemia") or {}
+
+
 def merge_ecg_passes(passes):
     """Merge N parsed ECG interpretations into one consensus interpretation + metadata.
-    Returns (primary_interpretation, consensus_meta)."""
+    Returns (primary_interpretation, consensus_meta). What any pass saw is kept; where the passes differ, the note says so."""
     passes = [p for p in passes if isinstance(p, dict) and p]
     n = len(passes)
     if n == 0:
@@ -907,8 +901,6 @@ def merge_ecg_passes(passes):
         return passes[0], {"passes": 1, "rhythm_agreement": "single", "disagreement": False}
 
     # rhythm majority vote (coarse class)
-    from collections import Counter
-
     classes = [_rhythm_class(p.get("rhythm", "")) for p in passes]
     ctr = Counter(classes)
     top_class, top_count = ctr.most_common(1)[0]
@@ -919,39 +911,55 @@ def merge_ecg_passes(passes):
     else:
         rhythm_agreement = "split"
 
-    # primary = first pass whose rhythm matches the majority class, else highest-confidence
-    conf_rank = {"HIGH": 3, "MODERATE": 2, "LOW": 1}
-    primary = None
-    for p, cls in zip(passes, classes):
-        if cls == top_class:
-            primary = p
-            break
-    if primary is None:
-        primary = max(passes, key=lambda p: conf_rank.get(str(p.get("confidence", "LOW")).upper(), 1))
+    # primary = a pass with the majority rhythm, if possible one that agrees with most on whether ST could be assessed
+    unread = [_ischemia(p).get("assessable") is False for p in passes]
+    assessable = sum(unread) < n / 2
+    could_not = sum(bad or _grade(p) == "NON_DIAGNOSTIC" for p, bad in zip(passes, unread))
+    voted = [(p, bad) for p, cls, bad in zip(passes, classes, unread) if cls == top_class]
+    primary = next((p for p, bad in voted if bad != assessable), voted[0][0])
 
     # UNION of the leads and urgent flags with vote counts (sensitivity-first): what any pass saw is never dropped
     votes = {
-        key: Counter(l for p in passes for l in {str(l).strip() for l in (p.get("ischemia") or {}).get(key) or []})
-        for key in ("st_elevation_leads", "st_depression_leads", "t_inversion_leads")
+        key: Counter(l for p in passes for l in {str(l).strip() for l in _ischemia(p).get(key) or []})
+        for key in _CHANGE_NAMES
     }
     alarmed = sum(bool(enforce_ischemia_safety(dict(p))["urgent_flags"]) for p in passes)
-    flags = list(dict.fromkeys(str(f) for p in passes for f in p.get("urgent_flags") or []))
-    primary["ischemia"] = primary.get("ischemia") or {}
-    for key, counted in votes.items():
-        if counted:
-            primary["ischemia"][key] = sorted(counted, key=lambda l: ECG_LEADS.index(l) if l in ECG_LEADS else 99)
-            primary["ischemia"]["assessable"] = True
-    primary["urgent_flags"] = flags
+    seen_by = [p for key in votes for p in passes if _ischemia(p).get(key)]
+    main_change = next((key for key, counted in votes.items() if counted), None)
+    words = [{k: v for k, v in _ischemia(p).items() if k in ("summary", "assessable")} for p in passes]
+    merged = primary["ischemia"] = dict(_ischemia(primary))
+    if main_change:
+        for key, counted in votes.items():
+            merged[key] = sorted(counted, key=lambda l: ECG_LEADS.index(l) if l in ECG_LEADS else 99)
+        if primary not in seen_by and _ischemia(seen_by[0]).get("summary"):
+            merged["summary"] = _ischemia(seen_by[0])["summary"]
+        named = {str(_ischemia(p).get("territory") or "") for p in seen_by if _ischemia(p).get(main_change)}
+        merged["territory"] = (named.pop() if len(named) == 1 else "") or _territory_of(merged[main_change]) or ""
+        merged["assessable"] = True
+    primary["urgent_flags"] = list(dict.fromkeys(str(f) for p in passes for f in p.get("urgent_flags") or []))
     enforce_ischemia_safety(primary)
-    for p in passes:  # a change described only in words, in a pass that was not chosen, still raises a flag
-        words = {k: v for k, v in (p.get("ischemia") or {}).items() if k in ("summary", "assessable")}
-        words["st_elevation_leads"] = primary["ischemia"].get("st_elevation_leads")
-        checked = enforce_ischemia_safety({**p, "ischemia": words, "urgent_flags": primary["urgent_flags"]})
+    for p, said in zip(passes, words):  # a change described only in words, in any pass, still raises a flag
+        said["st_elevation_leads"] = merged.get("st_elevation_leads")
+        checked = enforce_ischemia_safety({**p, "ischemia": said, "urgent_flags": primary["urgent_flags"]})
         primary["urgent_flags"] = checked["urgent_flags"]
+    if any(unread) and not main_change:
+        merged["assessable"] = assessable
+
+    # The worst image quality counts, and nothing one pass found or warned about gets lost with it.
+    if grades := [g for g in map(_grade, passes) if g]:
+        issues = _every([p["quality"] for p in passes if isinstance(p.get("quality"), dict)], "issues")
+        primary["quality"] = {"grade": max(grades, key=_QUALITY.index), "issues": issues}
+    for key in ("other_findings", "limitations"):
+        if found := _every(passes, key):
+            primary[key] = found
+    blocks: dict[frozenset, list[str]] = {}
+    for p in passes:
+        said = ". ".join(_every([p], "conduction"))
+        blocks.setdefault(frozenset(k for k, h in _CONDUCTION.items() if mentions(said, h)), []).append(said)
+    if len(blocks) > 1:
+        primary["conduction"] = " / ".join(said for said in (max(b, key=len) for b in blocks.values()) if said)
 
     split_votes = {key: counted for key, counted in votes.items() if any(v < n for v in counted.values())}
-    disagreement = rhythm_agreement != "unanimous" or bool(split_votes) or 0 < alarmed < n
-
     note_bits = []
     if rhythm_agreement in ("split", "majority"):
         note_bits.append(
@@ -967,11 +975,11 @@ def merge_ecg_passes(passes):
         )
     if 0 < alarmed < n:
         note_bits.append(f"something urgent was reported in only {alarmed} of {n} passes")
-    note = (
-        ("AI passes disagreed — review the tracing carefully: " + "; ".join(note_bits) + ".")
-        if (disagreement and note_bits)
-        else ("AI passes were consistent across " + str(n) + " reads.")
-    )
+    if 0 < could_not < n:
+        note_bits.append(f"{could_not} of {n} passes could not assess the tracing or its ST segments")
+    if len(blocks) > 1:
+        kinds = ", ".join(f"{' and '.join(sorted(k)) or 'no block named'}×{len(b)}" for k, b in blocks.items())
+        note_bits.append(f"the passes differ on conduction ({kinds})")
 
     meta = {
         "passes": n,
@@ -980,8 +988,10 @@ def merge_ecg_passes(passes):
         "ste_leads_votes": dict(votes["st_elevation_leads"]),
         "std_leads_votes": dict(votes["st_depression_leads"]),
         "ti_leads_votes": dict(votes["t_inversion_leads"]),
-        "disagreement": bool(disagreement),
-        "note": note,
+        "disagreement": bool(note_bits),
+        "note": "AI passes disagreed — review the tracing carefully: " + "; ".join(note_bits) + "."
+        if note_bits
+        else f"AI passes were consistent across {n} reads (rhythm, ST and T changes, conduction, urgent flags).",
     }
     return primary, meta
 
