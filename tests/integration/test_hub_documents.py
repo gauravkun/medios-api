@@ -21,6 +21,7 @@ from pymongo import AsyncMongoClient
 
 from app.clinical import hub_documents, hub_documents_api
 from app.clinical.access import ClinicalRepo
+from app.clinical.encounter_api import build_router
 
 pytestmark = pytest.mark.integration
 REASON = {"reason": "Dose was wrong"}
@@ -433,9 +434,72 @@ def test_discharge_summary_carries_the_exact_prescription(full, draft):
     model = FakeModel("SUMMARY")
     content = draft(full["doc"], full["eid"], model, "discharge_summary").json()["content"]
     exact = "1. Aspirin 75 mg\n   Frequency: Once a day\n\nGeneral instructions\n- Walk 30 minutes a day"
-    assert f"Prescription:\n{exact}" in model.calls[0][1]
+    assert "Aspirin" not in model.calls[0][1]  # a medicine named in the story could not follow a later correction
     assert content.startswith(f"SUMMARY\n\nPrescription\n{exact}\n\nNeurology findings (as recorded)\n")
     assert f"\n\n{hub_documents.NEURO_HEADING}\n" in content
+
+
+def test_a_discharge_summary_follows_the_prescription_and_the_findings(full, draft):
+    d, eid, e = full["doc"], full["eid"], full["e"]
+    (item,) = d.ok("GET", f"{e}/prescription")["items"]
+    did = draft(d, eid, FakeModel("SUMMARY"), "discharge_summary").json()["id"]
+    d.ok("PATCH", f"/documents/{did}", json={"content": "Checked. " + d.ok("GET", f"/documents/{did}")["content"]})
+
+    def weekly(item: dict, frequency: str) -> dict:
+        body = {k: item[k] for k in ("generic_name", "strength", "source")}
+        body |= {"frequency": frequency, "expected_revision": item["revision"]}
+        return d.ok("PUT", f"{e}/prescription/items/{item['item_key']}", json=body)
+
+    item = weekly(item, "Once a WEEK")  # before completing: a PDF may be shared at any time
+    text = d.ok("GET", f"/documents/{did}")["content"]
+    assert text.startswith("Checked. SUMMARY") and "Once a WEEK" in text and "Once a day" not in text
+    d.ok("PUT", f"{e}/neuro", json={"case_text": "Left facial droop.", "expected_revision": 1})
+    d.complete(eid)
+    doc = d.ok("GET", f"/documents/{did}")
+    assert "Left facial droop." in doc["content"] and "right facial droop" not in doc["content"]
+    assert doc["amendments"] == []
+
+    aid = addendum(d, e)
+    weekly(item, "Twice a week")
+    assert "Once a WEEK" in d.ok("GET", f"/documents/{did}")["content"]  # changes when the addendum is finalised
+    d.ok("POST", f"{e}/addenda/{aid}/finalise")
+    doc = d.ok("GET", f"/documents/{did}")
+    assert "Twice a week" in doc["content"] and "Once a WEEK" not in doc["content"]
+    assert [a["addendum_id"] for a in doc["amendments"]] == [aid]
+
+
+def test_the_history_summary_sends_no_identifiers(people):
+    d, model = people[0], FakeModel("Weak since 20/12/2026.")
+    pid = d.patient(first_name="Sita", last_name="Verma", phone="98765 01234")
+    eid = d.encounter(pid, [{"free_text": "Vermaji (सीता, 98765 01234) is weak since 20/12/2026"}])
+
+    async def go():
+        async with database() as db:
+            app = FastAPI()
+            app.include_router(build_router(db, lambda: {"user_id": d.uid, "name": d.name}, lambda u: False, model))
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                return await client.post(f"/clinical/encounters/{eid}/history-summary", json={"use_ai": True})
+
+    mdb.patients.update_one({"id": pid}, {"$set": {"middle_name": "सीता"}})
+    assert asyncio.run(go()).status_code == 201
+    ((_, prompt),) = model.calls
+    assert "is weak since 20/12/2026" in prompt
+    for secret in ("Verma", "98765", "सीता", "\\u0938"):
+        assert secret not in prompt
+
+    model.during = lambda: (d.no_medicines(eid), d.complete(eid))  # completed while the model was writing
+    model.calls.clear()
+    assert asyncio.run(go()).status_code == 409
+    assert mdb.history_summaries.count_documents({"encounter_id": eid}) == 1
+
+
+def test_the_older_generator_cannot_add_a_second_prescription(prescribed):
+    d, e = prescribed["doc"], prescribed["e"]
+    addendum(d, e)
+    legacy = d.ok("POST", f"{e}/cardio-link")["encounter_id"]
+    body = {"encounter_id": legacy, "doc_type": "prescription"}
+    assert d.call("POST", "/documents/generate", json=body).status_code == 409
 
 
 @pytest.mark.parametrize(("status", "sent"), [("CLINICIAN_CONFIRMED", True), ("CLINICIAN_EDITED", False)])
@@ -453,7 +517,7 @@ def test_an_undecided_prescription_is_not_reported_as_none(people, draft):
     d = people[0]
     eid, model = d.encounter(d.patient(), context="Seen at camp"), FakeModel()
     content = draft(d, eid, model, "discharge_summary").json()["content"]
-    assert content == "DRAFT TEXT" and "edicines prescribed" not in model.calls[0][1]
+    assert content == "DRAFT TEXT" and "edicines prescribed" not in model.calls[0][1].split("DATA:")[1]
     plan(eid, no_medicines=True)
     assert "No medicines prescribed." in draft(d, eid, model, "discharge_summary").json()["content"]
 

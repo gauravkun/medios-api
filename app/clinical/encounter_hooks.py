@@ -18,4 +18,5 @@ BEFORE_LOCK: Tuple[BeforeLock, ...] = (prescription.require_ready,)
 AFTER_LOCK: Tuple[AfterLock, ...] = (
     prescription.sync_long_term_list,
     hub_documents.refresh_prescription_document,
+    hub_documents.refresh_ai_documents,
 )

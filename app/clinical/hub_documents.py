@@ -2,7 +2,8 @@
 
 The prescription is built from the medicine list and kept in step by the lock; no AI is involved. The full history and
 the discharge summary are AI drafts: the model sees redacted facts only, and what must stay exact (the prescription,
-the neurology findings and the engine's results) is added after its text.
+the neurology findings and the engine's results) is added after its text. That part is also kept as `exact`, so it can
+be replaced when the encounter changes before it is locked.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ MEDICINE_FIELDS = (
 )
 NO_MEDICINES = "No medicines prescribed."
 NEURO_HEADING = "Neurology engine (decision support, not a diagnosis)"
+REPLACED_HEADING = "Recorded in the encounter (replaces the same sections above)"
 
 HUB_SYSTEM = HOPI_SYSTEM + (
     " ADDITIONAL RULES: (5) Only an item answered 'No', 'None' or 'absent' may be written as absent. An item answered "
@@ -50,7 +52,8 @@ PROMPTS = {
     ),
     "discharge_summary": (
         "Generate a DISCHARGE SUMMARY draft from the data below only. Do not invent treatment given, investigations "
-        "or diagnoses. Name the prescribed medicines without doses: the exact prescription is printed after your text."
+        "or diagnoses. Do not list the medicines prescribed at this visit: the exact prescription is printed after "
+        "your text."
     ),
 }
 
@@ -297,7 +300,49 @@ async def discharge_prescription(repo: ClinicalRepo, enc: dict) -> str:
     return prescription_text(items, plan, undecided=not plan.get("no_medicines"))
 
 
-async def save_ai_document(repo: ClinicalRepo, enc: dict, doc_type: str, content: str, model: str) -> dict:
+async def exact_text(repo: ClinicalRepo, enc: dict, doc_type: str) -> str:
+    rx = await discharge_prescription(repo, enc) if doc_type == "discharge_summary" else ""
+    return exact_sections({"neurology": neuro.facts(await neuro.latest(repo, enc["id"]))}, rx)
+
+
+def replace_exact(content: str, old: str, new: str) -> str:
+    """The doctor may have edited the text around the exact part, or the part itself. An edited part is left as it is
+    and the current one is added below it: contradicting text must never stand alone."""
+    at = content.rfind(old) if old else -1
+    if at >= 0:
+        return content[:at] + new + content[at + len(old) :]
+    if not new:
+        return content
+    return content.rstrip() + (f"\n\n{REPLACED_HEADING}" if old else "") + new
+
+
+async def refresh_ai_documents(repo: ClinicalRepo, enc: dict, addendum: Optional[dict]) -> None:
+    """AFTER_LOCK, and after each prescription change before it: a discharge summary must not keep an old dose."""
+    mine = {"owner_id": repo.uid, "encounter_id": enc["id"], "source": SOURCE, "deleted_at": None}
+    drafts = {**mine, "type": {"$in": list(PROMPTS)}, "exact": {"$exists": True}}
+    for did in await repo.db.documents.distinct("id", drafts):
+        for _ in range(5):
+            doc = await repo.db.documents.find_one({**drafts, "id": did})
+            if not doc:
+                break
+            exact = await exact_text(repo, enc, doc["type"])
+            if exact == doc["exact"]:
+                break
+            version = doc["version"] + 1
+            content = replace_exact(doc["content"], doc["exact"], exact)
+            changes = {"content": content, "exact": exact, "version": version, "updated_at": iso()}
+            if addendum:
+                others = [a for a in doc["amendments"] if a["addendum_id"] != addendum["id"]]
+                changes["amendments"] = [*others, _amendment(repo, addendum, version)]
+            done = await repo.db.documents.update_one({**mine, "id": did, "version": doc["version"]}, {"$set": changes})
+            if done.modified_count:
+                await repo.audit("document_updated", "documents", did, {"encounter_id": enc["id"], "version": version})
+                break
+        else:
+            raise RuntimeError("a document kept changing")  # stays pending and is retried on the next open
+
+
+async def save_ai_document(repo: ClinicalRepo, enc: dict, doc_type: str, text: str, exact: str, model: str) -> dict:
     doc = {
         **await _new_document(repo, enc, doc_type, model),
         "owner_id": repo.uid,
@@ -305,7 +350,8 @@ async def save_ai_document(repo: ClinicalRepo, enc: dict, doc_type: str, content
         "type": doc_type,
         "source": SOURCE,
         "read_only": False,
-        "content": content,
+        "content": text + exact,
+        "exact": exact,
         "medications": [],
         **stamp(enc),
     }

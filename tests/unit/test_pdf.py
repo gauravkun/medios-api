@@ -60,6 +60,20 @@ def test_no_medicines_and_amendments():
     assert "No medicines prescribed." in text and "Amended (addendum 2), 2026-12-24 - version 3" in text
 
 
+def test_dates_are_the_day_in_india():
+    amended = [{"addendum_id": "a", "seq": 1, "at": "2026-12-24T18:30:00+00:00", "by": "u", "version": 2}]
+    text = text_of(rx(created_at="2026-12-23T20:30:00.123456+00:00", amendments=amended))
+    assert "Date: 2026-12-24" in text and "2026-12-25 - version 2" in text
+    assert "Date: 2026-12-23" in text_of(rx(created_at="2026-12-23"))  # already a day
+    assert "Date: MRN" not in text_of(rx(created_at=None))
+
+
+def test_ai_text_from_an_encounter_says_so():
+    draft = {"type": "discharge_summary", "title": "Discharge Summary", "content": "Stable.", "ai_generated": True}
+    assert "Drafted with AI. Check before use." in text_of({**draft, "source": "hub"})
+    assert "Drafted with AI" not in text_of(draft) and "Drafted with AI" not in text_of(rx())
+
+
 HOSTILE = "a < b & c </b></para> <img src='x.png'/> &lt;"
 
 

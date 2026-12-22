@@ -7,11 +7,15 @@ import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
+import httpx
 import pytest
 import requests
+from fastapi import FastAPI, HTTPException
 from hub_helpers import API, doctors, mdb
 from pymongo import AsyncMongoClient
 
+from app.clinical import addenda, encounter_hooks, prescription_api
+from app.clinical import prescription as rx
 from app.clinical.access import ClinicalRepo
 from app.clinical.prescription import sync_long_term_list
 
@@ -155,11 +159,16 @@ def test_add_edit_and_remove_keep_every_revision(visit):
 
 def test_an_exact_repeat_is_refused_and_a_list_is_all_or_nothing(visit):
     first = visit.add(METFORMIN)["items"][0]
-    same = {**METFORMIN, "generic_name": " METFORMIN", "strength": "500mg", "time_of_day": ["night"]}
+    same = {**METFORMIN, "generic_name": " METFORMIN", "strength": "500mg", "instructions": "After food"}
     visit.add(same, status=409)
     visit.add(AMLODIPINE, {**AMLODIPINE, "generic_name": "amlodipine"}, status=409)  # repeated inside the request
     visit.add(AMLODIPINE, METFORMIN, status=409)
     assert len(visit.get()["items"]) == 1
+    glargine = {"generic_name": "Insulin glargine", "strength": "100 IU/mL"}
+    visit.add(
+        {**glargine, "time_of_day": ["morning"], "instructions": "20 units"},
+        {**glargine, "time_of_day": ["night"], "instructions": "10 units"},
+    )
     visit.add({**METFORMIN, "strength": "1 g"})  # another dose is another medicine
     visit.edit(first, 409, strength="1 g")
     assert "Metformin" not in visit.doc.call("POST", f"{visit.rx}/items", json={"items": [METFORMIN]}).text
@@ -181,17 +190,25 @@ def test_a_double_tap_adds_a_medicine_once(visit):
 def test_medicine_taken_from_the_patient_list(visit, people):
     d, other = people
     entry = {"generic_name": "Metformin", "strength": "500 mg", "frequency": "Twice daily", "brand_name": "Glycomet"}
+    entry |= {"route": "oral", "indication": "diabetes"}
     body = {"patient_id": visit.pid, "medications": [entry]}
     old = d.ok("POST", "/medications/confirm", json=body)["saved"][0]["id"]
     listed = visit.get()["patient_medicines"]
     assert [(m["id"], m["brand_name"], m["time_of_day"], m["on_prescription"]) for m in listed] == [
         (old, "Glycomet", [], False)
     ]
-    from_list = {**METFORMIN, "source": "patient_list", "source_medication_id": old}
+    assert (listed[0]["route"], listed[0]["indication"]) == ("oral", "diabetes")
+    from_list = {**METFORMIN, "time_of_day": [], "source": "patient_list", "source_medication_id": old}
     visit.add(from_list)
     assert visit.get()["patient_medicines"][0]["on_prescription"] is True
     visit.complete()
     assert visit.long_term() == [("Metformin", "500 mg")]  # already there, not repeated
+
+    again = Visit(d, visit.pid)  # the way the app sends it: route and purpose under "how to take it"
+    again.add({**from_list, "instructions": "Route: oral. For: diabetes"})
+    assert again.get()["patient_medicines"][0]["on_prescription"] is True
+    again.complete()
+    assert visit.long_term() == [("Metformin", "500 mg")]
 
     elsewhere = Visit(d)  # another patient's entry, and another doctor's
     elsewhere.add(from_list, status=422)
@@ -278,9 +295,114 @@ def test_medicines_join_the_long_term_list_once(visit):
     later = Visit(visit.doc, visit.pid)  # the next visit: one repeat, one new dose
     later.add({**METFORMIN, "generic_name": "metformin", "strength": "500mg"}, {**AMLODIPINE, "strength": "10 mg"})
     later.complete()
-    assert visit.long_term() == [("Amlodipine", "10 mg"), ("Amlodipine", "5 mg"), ("Metformin", "500 mg")]
+    assert visit.long_term() == [("Amlodipine", "10 mg"), ("Amlodipine", "5 mg"), ("Metformin", "500 mg")] + [
+        ("metformin", "500mg")  # "after food" is new: kept beside the entry of the first visit
+    ]
     events = list(mdb.audit_events.find({"entity_type": "patient_medications", "actor_id": visit.doc.uid}))
     assert events and "etformin" not in str(events) and "mlodipine" not in str(events)
+
+
+def test_a_dose_given_as_units_or_time_of_day_reaches_the_long_term_list(visit):
+    glargine = {"generic_name": "Insulin glargine", "strength": "100 IU/mL", "time_of_day": ["night"]}
+    visit.add({**glargine, "instructions": "10 units"}, METFORMIN)
+    visit.complete()
+    later = Visit(visit.doc, visit.pid)
+    later.add({**glargine, "instructions": "22 units"}, METFORMIN)
+    later.complete()
+    rows = mdb.patient_medications.find({"patient_id": visit.pid, "deleted_at": None})
+    assert sorted((m["generic_name"], m["instructions"] or "") for m in rows) == [
+        ("Insulin glargine", "10 units"),
+        ("Insulin glargine", "22 units"),
+        ("Metformin", ""),
+    ]
+
+
+def test_a_visit_with_an_open_addendum_still_prescribes(visit):
+    visit.add(METFORMIN, AMLODIPINE)
+    visit.complete()
+    later = Visit(visit.doc, visit.pid)
+    later.add(METFORMIN)
+    later.complete()
+    later.reopen()  # and left open
+    aid = visit.reopen()
+    visit.remove(visit.get()["items"][0])
+    visit.finalise(aid)
+    assert visit.long_term() == [("Amlodipine", "5 mg"), ("Metformin", "500 mg")]
+
+
+def in_process(doc, work):
+    """Runs `work(repo, client)` against the same database, so a test can act between two steps of the API."""
+
+    async def go():
+        mongo = AsyncMongoClient(os.environ["MONGO_URL"])
+        try:
+            db = mongo[os.environ["DB_NAME"]]
+            app = FastAPI()
+            app.include_router(
+                prescription_api.build_prescription_router(db, lambda: {"user_id": doc.uid}, lambda u: False)
+            )
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                return await work(ClinicalRepo(db, {"user_id": doc.uid}), client)
+        finally:
+            await mongo.close()
+
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("addendum", [False, True])
+def test_a_medicine_removed_while_completing_undoes_the_lock(visit, monkeypatch, addendum):
+    visit.add(METFORMIN)
+    aid = None
+    if addendum:
+        visit.complete()
+        aid = visit.reopen()
+    item, calls = visit.get()["items"][0], []
+    real = encounter_hooks.BEFORE_LOCK[0]
+
+    async def check(repo, enc):
+        await real(repo, enc)
+        if not calls:
+            calls.append(visit.remove(item))  # lands between the check and the lock
+
+    monkeypatch.setattr(encounter_hooks, "BEFORE_LOCK", (check,))
+
+    async def lock(repo, _client):
+        with pytest.raises(HTTPException) as ex:
+            await addenda.change_status(repo, await repo.require_encounter(visit.eid), "completed")
+        return ex.value.status_code
+
+    assert in_process(visit.doc, lock) == 422 and calls
+    hub = visit.doc.ok("GET", visit.e)
+    assert hub["locked"] is False and (hub["open_addendum"] or {}).get("id") == aid
+    assert mdb.documents.count_documents({"encounter_id": visit.eid, "content": "No medicines prescribed."}) == 0
+    visit.add(AMLODIPINE)  # and it can be completed properly afterwards
+    visit.finalise(aid) if aid else visit.complete()
+
+
+@pytest.mark.parametrize("only_medicine", [True, False])
+def test_a_removal_that_lands_after_the_lock(visit, monkeypatch, only_medicine):
+    visit.add(METFORMIN, *([] if only_medicine else [AMLODIPINE]))
+    item, real, calls = visit.get()["items"][0], rx.add_revision, []
+
+    async def late(*args):
+        if not calls:
+            calls.append(visit.complete())
+        return await real(*args)
+
+    monkeypatch.setattr(rx, "add_revision", late)
+
+    async def remove(_repo, client):
+        body = {"expected_revision": item["revision"]}
+        return (await client.post(f"{visit.rx}/items/{item['item_key']}/remove", json=body)).status_code
+
+    code = in_process(visit.doc, remove)
+    now, left = visit.get(), "Metformin" if only_medicine else "Amlodipine"
+    assert code == (409 if only_medicine else 200)
+    assert now["locked"] and now["ready"] and [i["generic_name"] for i in now["items"]] == [left]
+    assert [name for name, _ in visit.long_term()] == [left]
+    doc = visit.doc.ok("GET", f"/documents/{now['document']['id']}")
+    assert [m["generic_name"] for m in doc["medications"]] == [left]
 
 
 def test_the_sync_step_can_run_many_times_at_once(people):

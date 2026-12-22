@@ -41,6 +41,8 @@ async def generate_document(body: GenerateBody, user: CurrentUser):
     if not e:
         raise HTTPException(status_code=404, detail="Encounter not found")
     await ensure_unlocked(user["user_id"], body.encounter_id)
+    if body.doc_type == "prescription" and e.get("clinical_encounter_id"):
+        raise HTTPException(status_code=409, detail="The prescription of this encounter is made on its own page")
     p = await db.patients.find_one({"id": e["patient_id"]}, {"_id": 0})
 
     ai_types = {"hopi", "full_history", "examination", "progress_note", "discharge_summary", "cardiovascular_history"}

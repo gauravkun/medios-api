@@ -10,7 +10,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from app.data import cardio_data
 
-from . import neuro
+from . import neuro, pulse_bp
 from . import schema as S
 from .access import AccessDenied, ClinicalRepo
 from .addenda import public, take_snapshot
@@ -36,6 +36,7 @@ ENCOUNTER_LABELS = {
     "context": "Context",
     "history_status": "History collection",
 }
+PATIENT_LABEL = "Patient"
 
 
 # ---------------- text of one value ----------------
@@ -96,8 +97,26 @@ def neuro_text(rec: Optional[dict]) -> Optional[str]:
     lines = [(rec.get("case_text") or "").strip() or "No findings recorded"]
     lines += [f"Engine: {x}" for x in neuro.support_lines(rec.get("results"))]
     if rec.get("exam_done"):
-        lines.append(f"Examination steps done: {len(rec['exam_done'])}")
+        lines.append("Examination steps done: " + ", ".join(rec["exam_done"]))
+    if rec.get("manual_logics"):
+        chosen = [f"{neuro.pretty(k)} {'on' if v else 'off'}" for k, v in rec["manual_logics"].items()]
+        lines.append("Diagnostic logics set by the doctor: " + ", ".join(chosen))
     return "\n".join(lines)
+
+
+def pulse_text(rec: Optional[dict]) -> Optional[str]:
+    """Every recorded value, then the note. The note alone is not enough: an edited one keeps its old wording when
+    the values change, and the generated one leaves some fields out."""
+    if not rec:
+        return None
+    data = rec.get("data") or {}
+    lines = [
+        f"{f['label']}: {text_of(data[k])} {f.get('unit') or ''}".rstrip()
+        for k, f in pulse_bp.FIELDS.items()
+        if text_of(data.get(k)) is not None
+    ]
+    note = rec.get("note_text") or (None if lines else rec.get("generated_note"))
+    return "\n".join([*lines, *([f"Note: {note}"] if note else [])]) or None
 
 
 def summary_text(s: Optional[dict]) -> Optional[str]:
@@ -148,6 +167,8 @@ def diff_snapshots(before: dict, after: dict) -> List[dict]:
     out: List[dict] = []
     b, a = before.get("encounter") or {}, after.get("encounter") or {}
     out += _diff_map("encounter", b, a, ENCOUNTER_LABELS, ENCOUNTER_LABELS)
+    if "patient_id" in b and b["patient_id"] != a.get("patient_id"):
+        out.append(_change("encounter", PATIENT_LABEL, b["patient_id"], a.get("patient_id")))
     out += _diff_map(
         "encounter",
         {"complaints": [c["label"] for c in b.get("complaints") or []]},
@@ -242,8 +263,9 @@ async def _stamped(repo: ClinicalRepo, eid: str, aid: str) -> List[dict]:
             label, before, after = "Neurology findings", neuro_text(old), neuro_text(r)
         else:
             label = "Pulse & blood pressure examination"
-            before = (old.get("note_text") or old.get("generated_note")) if old else None
-            after = r.get("note_text") or r.get("generated_note")
+            before, after = pulse_text(old), pulse_text(r)
+        if before == after and after:
+            after += "\nSaved again. Only details that are not shown here changed."
         if before != after:
             out.append(
                 _change(
@@ -277,6 +299,18 @@ async def _stamped(repo: ClinicalRepo, eid: str, aid: str) -> List[dict]:
     return out
 
 
+async def _name_patients(repo: ClinicalRepo, changes: List[dict]) -> List[dict]:
+    """The snapshot holds the patient's id only; the log shows who that is."""
+    rows = [c for c in changes if c["kind"] == "encounter" and c["label"] == PATIENT_LABEL]
+    for c in rows:
+        for side in ("from", "to"):
+            if c[side]:
+                p = await repo.db.patients.find_one({"id": c[side], "owner_id": repo.uid}, {"_id": 0}) or {}
+                name = " ".join(x for x in (p.get("first_name"), p.get("last_name")) if x)
+                c[side] = " · ".join(x for x in (name, p.get("mrn")) if x) or "Patient record not found"
+    return changes
+
+
 async def change_log(repo: ClinicalRepo, enc: dict, aid: str) -> dict:
     items = enc.get("addenda") or []
     at = next((i for i, a in enumerate(items) if a["id"] == aid), None)
@@ -295,7 +329,8 @@ async def change_log(repo: ClinicalRepo, enc: dict, aid: str) -> dict:
         after = snaps[wanted[1]] if len(wanted) > 1 and wanted[1] in snaps else await take_snapshot(repo, enc)
         # In-place records have no time per change; they belong to the addendum as a whole.
         changes += [
-            {**c, "at": addendum.get("finalised_at"), "by": repo.uid} for c in diff_snapshots(snaps[aid], after)
+            {**c, "at": addendum.get("finalised_at"), "by": repo.uid}
+            for c in await _name_patients(repo, diff_snapshots(snaps[aid], after))
         ]
     ids = list({c["by"] for c in changes if c["by"]})
     people = {

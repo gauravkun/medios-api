@@ -138,6 +138,16 @@ def test_exact_sections_appear_only_when_there_is_something_to_print():
     assert docs.exact_sections(only_findings, "") == "\n\nNeurology findings (as recorded)\nx"
 
 
+def test_the_exact_part_follows_the_encounter():
+    old, new = "\n\nPrescription\n1. A 10 mg", "\n\nPrescription\n1. A 5 mg"
+    assert docs.replace_exact("Story." + old, old, new) == "Story." + new
+    assert docs.replace_exact("Edited story." + old + "\nBye", old, new) == "Edited story." + new + "\nBye"
+    assert docs.replace_exact("Story.", "", new) == "Story." + new  # nothing was prescribed yet
+    assert docs.replace_exact("Story." + old, old, "") == "Story."
+    edited = docs.replace_exact("Story.\n\nPrescription\n1. A 10mg", old, new)
+    assert edited == f"Story.\n\nPrescription\n1. A 10mg\n\n{docs.REPLACED_HEADING}{new}"
+
+
 def test_missing_age_and_sex_are_said_to_be_missing():
     st = {**EMPTY, "context": "Seen at camp"}
     assert "Patient: age not recorded, sex not recorded" in docs.facts_text(st, {}, [])

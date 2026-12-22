@@ -2,7 +2,8 @@
 
 Two sources: what the patient record holds (names, record numbers, phone, email, address, birth date) and the general
 patterns of the PHI guard. Deleting a finding is as harmful as leaking a name, so a match that is plainly clinical (a
-row of readings, "Pt: denies chest pain") stays. Known limits: other people's names, and a patient's name that is also
+row of readings, "Pt: denies chest pain") stays, and so do dates other than the birth date: a stent date or the last
+menstrual period is a finding. Known limits: other people's names, and a patient's name that is also
 an ordinary word (ORDINARY_WORDS) when it stands alone.
 """
 
@@ -39,7 +40,10 @@ _NOT_IN_WORD = (rf"(?<![^\W\d_])(?<![{_INDIC}])", rf"(?!{_LETTER})")
 _NOT_IN_CODE = (r"(?<![^\W_])", r"(?![^\W_])")
 
 _TITLE = r"(?i:\b(?:mr|mrs|ms|miss|smt|shri|sri|master|kumari|dr)\b\.?)[ \t]+"
-_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_MONTH = rf"(?:{'|'.join(_MONTHS)})[a-z]*"
+# Dates are set aside before the general patterns run, or "20-12-2026 14 weeks" would count as a phone number.
+_DATE = re.compile(r"(?<!\d)(\d{1,2}[/.-]\d{1,2}[/.-](?:19|20)\d{2}|(?:19|20)\d{2}-\d{2}-\d{2})(?!\d)")
 _BIRTH_DATE = re.compile(
     r"\b(?:DOB|D\.O\.B|date of birth|born on)\b\.?\s*(?:(?:is|was)\b)?\s*[:\-]?\s*"
     rf"(?:(?:\d{{1,4}}(?:st|nd|rd|th)?|{_MONTH})[\s,/.\-]*){{1,3}}",
@@ -52,33 +56,52 @@ _LABELLED_NAME = re.compile(
 
 # Twenty thousand characters without a space, or a very long gap, would keep these patterns busy for seconds: an email
 # is only looked for at the start of a run of characters, and long gaps are shortened first.
-_GENERAL = {**PATTERNS, "email": re.compile(r"(?<![A-Za-z0-9._%+-])" + PATTERNS["email"].pattern)}
+_GENERAL = {
+    "health_id": re.compile(r"(?<!\d)\d{2}[ -]?\d{4}[ -]?\d{4}[ -]?\d{4}(?!\d)"),  # ABHA number, 14 digits
+    "health_address": re.compile(r"(?<![\w.-])[\w.-]{2,60}@(?:abdm|sbx)\b", re.I),
+    "tax_id": re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b"),  # PAN
+    **{k: v for k, v in PATTERNS.items() if k != "full_date"},
+    "email": re.compile(r"(?<![A-Za-z0-9._%+-])" + PATTERNS["email"].pattern),
+    "mrn": re.compile(
+        r"\b(?:(?:MRN|UHID|ABHA|CRN)(?:\s*(?:No|Number|ID)\b\.?)?|(?:IPD?|OPD|Hosp(?:ital)?|Reg(?:istration)?|File)\s?"
+        r"(?:No|Number)\b\.?)\s*[:#-]?\s*[A-Za-z0-9/-]{3,}",
+        re.I,
+    ),
+}
 _LONG_GAP = re.compile(r"(\s)\s{8,}")
 
 
-def _is_readings(match: str) -> bool:
-    """ "120 80 72 18 98" or "1000-500-1000" (mg): short groups or round counts, unlike a phone or identity number."""
-    if re.match(r"(?:19|20)\d\d-\d\d-\d\d\b", match):
-        return True  # an ISO date followed by another number
-    groups = re.findall(r"\d+", match)
-    return all(len(g) <= 3 or (len(g) <= 6 and g.endswith("00")) for g in groups)
+_UNIT = re.compile(r"\s*(?:(?:ml|cc|mg|mcg|g|kg|cells|kcal|steps|mmhg|bpm)\b|/)", re.I)
+_COUNT = re.compile(r"\b(?:tlc|wbc|anc|plt|platelets?|counts?|output|intake|urine|volumes?)\b[^\d\n]{0,20}$", re.I)
+
+
+def _is_readings(m: re.Match[str]) -> bool:
+    """ "120 80 72 18 98", "1000-500-1000 mg" or "TLC 11200 12350": short groups, round counts, or groups with a unit or
+    a count's name beside them, unlike a phone or identity number."""
+    groups = re.findall(r"\d+", m.group())
+    if all(len(g) <= 3 or (len(g) <= 6 and g.endswith("00")) for g in groups):
+        return True
+    if len(groups) < 2 or max(map(len, groups)) > 5 or re.fullmatch(r"[6-9]\d{4}\D\d{5}\s*", m.group()):
+        return False  # one long number, or an Indian mobile number written as 5 + 5 digits
+    return bool(_UNIT.match(m.string, m.end()) or _COUNT.search(m.string[max(0, m.start() - 40) : m.start()]))
 
 
 # The guard only has to notice an identifier, so its patterns are broad. Here a match is deleted: these are kept.
-_CLINICAL: Dict[str, Callable[[str], bool]] = {
+_CLINICAL: Dict[str, Callable[[re.Match[str]], bool]] = {
     "phone": _is_readings,
     "aadhaar": _is_readings,
     "nhs_number": _is_readings,
-    "mrn": lambda m: not re.search(r"\d", m),  # "taken to hospital no relief"
+    "health_id": _is_readings,
+    "mrn": lambda m: not re.search(r"\d", m.group()),  # "taken to hospital no relief"
     "dob": lambda m: True,  # a label without a date; _BIRTH_DATE has taken the others
     "patient_label": lambda m: True,  # "Pt: denies chest pain"; _LABELLED_NAME takes "Patient name: ..."
 }
 
 
-def _delete(rx: re.Pattern[str], text: str, keep: Callable[[str], bool] = lambda m: False) -> str:
+def _delete(rx: re.Pattern[str], text: str, keep: Callable[[re.Match[str]], bool] = lambda m: False) -> str:
     def repl(m: re.Match[str]) -> str:
         hit = m.group()
-        return hit if keep(hit) else REMOVED + hit[len(hit.rstrip()) :]
+        return hit if keep(m) else REMOVED + hit[len(hit.rstrip()) :]
 
     return rx.sub(repl, text)
 
@@ -112,7 +135,7 @@ def _record_values(patient: dict) -> List[str]:
     for key in ("mrn", "patient_number"):
         v = _field(patient, key)
         # "NIL" or "120" as a record number would delete findings; short ones still go when labelled "MRN 120".
-        if re.search(r"\d", v) and (len(v) >= 6 or (len(v) >= 4 and re.search(r"[^\W\d_]", v))):
+        if re.search(r"\d", v) and (len(v) >= 5 or (len(v) >= 4 and re.search(r"[^\W\d_]", v))):
             out.append(_phrase(v))
     address = _field(patient, "address")
     parts = [p.strip() for p in re.split(r"[,;\n]+", address)]
@@ -123,7 +146,14 @@ def _record_values(patient: dict) -> List[str]:
             out.append(_phrase(v))
     out += [rf"{a}\s?{b}" for a, b in re.findall(r"\b(\d{3})\s?(\d{3})\b", address)]  # PIN code
     birth = _field(patient, "date_of_birth")[:10]
-    return out + ([re.escape(birth)] if len(birth) >= 8 else [])
+    if len(birth) >= 8:
+        out.append(re.escape(birth))
+    if parts_of := re.fullmatch(r"(\d{4})-(\d\d)-(\d\d)", birth):  # the record's format; notes are written day first
+        year, month, day = parts_of.group(1), int(parts_of.group(2)), int(parts_of.group(3))
+        if 1 <= month <= 12:
+            out.append(rf"0?{day}[/. -]0?{month}[/. -](?:{year}|{year[2:]})")
+            out.append(rf"0?{day}(?:st|nd|rd|th)?[\s-]+{_MONTHS[month - 1]}[a-z]*[\s,-]+{year}")
+    return out
 
 
 def _phones(patient: dict) -> List[str]:
@@ -143,21 +173,25 @@ def _remove_names(text: str, patient: dict) -> str:
     cased = [form for w in ordinary for form in (w.capitalize(), w.upper())]
     name = "|".join(([f"(?i:{'|'.join(map(re.escape, always))})"] if always else []) + cased)
     start, end = _NOT_IN_WORD
+    end = rf"(?i:ji|jee)?{end}"  # "Vermaji"
     # Two or more names in a row, with an optional initial between them: "Rahul K. Stone".
     text = _delete(re.compile(rf"{start}(?:{name})(?:(?:[ \t]+(?:[A-Z]\.?[ \t]+)?|-)(?:{name}))+{end}"), text)
     if cased:
         text = _delete(re.compile(rf"{_TITLE}(?:{'|'.join(cased)}){end}"), text)
-    return _delete_any([re.escape(w) for w in always], _NOT_IN_WORD, text)
+    return _delete_any([re.escape(w) for w in always], (start, end), text)
 
 
 def redact(text: str, patient: Optional[Dict[str, Any]]) -> str:
     """`text` without the patient's identifiers; each one is replaced by [removed]."""
     text = _LONG_GAP.sub(r"\1", unicodedata.normalize("NFC", text))
+    text = _delete(_BIRTH_DATE, text)
     if patient:
         text = _delete_any(_record_values(patient) + _phones(patient), _NOT_IN_CODE, text)
         text = _remove_names(text, patient)
     text = _LABELLED_NAME.sub(rf"\1{REMOVED}", text)
-    text = _delete(_BIRTH_DATE, text)
-    for kind, rx in _GENERAL.items():
-        text = _delete(rx, text, _CLINICAL.get(kind, lambda m: False))
+    between = _DATE.split(text)  # every second part is a date
+    for i in range(0, len(between), 2):
+        for kind, rx in _GENERAL.items():
+            between[i] = _delete(rx, between[i], _CLINICAL.get(kind, lambda m: False))
+    text = "".join(between)
     return re.sub(rf"{re.escape(REMOVED)}(?:[ \t]+{re.escape(REMOVED)})+", REMOVED, text)

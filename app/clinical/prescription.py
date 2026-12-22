@@ -21,7 +21,7 @@ from .encounter_common import LOCKED_STATUSES, Strict, iso, stamp
 LONG_TERM = "patient_medications"
 TIMES = ("morning", "afternoon", "evening", "night")
 MEDICINE_TEXT = ("generic_name", "strength", "frequency", "duration", "time_of_day", "instructions")
-Identity = Tuple[str, str, str]
+Identity = Tuple[str, str, str, str, str]
 CHANGED_ELSEWHERE = "The prescription changed elsewhere; reload and check it first"
 
 
@@ -89,9 +89,33 @@ def _same(v: Optional[str]) -> str:
 
 
 def identity(m: Mapping[str, Any]) -> Identity:
-    """Two entries are the same medicine when name, strength and frequency match, ignoring case and spaces."""
+    """The same medicine taken the same way, ignoring case and spaces. A dose is often typed as the time of day or
+    under "how to take it" ("10 units"), so a difference there is a different entry too: a changed dose must never be
+    dropped as a repeat."""
     name = m.get("generic_name") or m.get("brand_name")  # older long-term entries may hold only a brand name
-    return _same(name), _same(m.get("strength")), _same(m.get("frequency"))
+    times = m.get("time_of_day") or []
+    return (
+        _same(name),
+        _same(m.get("strength")),
+        _same(m.get("frequency")),
+        ",".join(t for t in TIMES if t in times),
+        _same(m.get("instructions")),
+    )
+
+
+def repeats(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """Whether two lines of one prescription are the same medicine twice. A blank time of day or "how to take it" does
+    not tell them apart; "20 units, morning" and "10 units, night" do."""
+    x, y = identity(a), identity(b)
+    return x[:3] == y[:3] and all(p == q or not p or not q for p, q in zip(x[3:], y[3:], strict=True))
+
+
+def as_prescribed(entry: Mapping[str, Any]) -> dict:
+    """A long-term entry the way the app puts it on a prescription, which has no route or purpose of its own: both
+    are written under "how to take it"."""
+    details = [f"{label}: {entry[key]}" for label, key in (("Route", "route"), ("For", "indication")) if entry.get(key)]
+    plain = (entry.get("instructions") or "").strip().removesuffix(".")
+    return {**entry, "instructions": ". ".join([plain, *details] if plain else details)} if details else {**entry}
 
 
 def plan_of(enc: dict, active: List[dict]) -> dict:
@@ -212,10 +236,16 @@ async def _save_entry(repo: ClinicalRepo, pid: str, eid: str, item: dict) -> Non
 
 
 async def _prescribed_elsewhere(repo: ClinicalRepo, pid: str, eid: str) -> Dict[Identity, Tuple[str, dict]]:
-    """Medicines on the patient's other completed encounters, newest encounter first."""
+    """Medicines on the patient's other completed encounters, newest encounter first. One with an open addendum counts:
+    its prescription was issued."""
     others = await repo.find(
         S.CLINICAL_ENCOUNTERS,
-        {"patient_id": pid, "id": {"$ne": eid}, "status": {"$in": list(LOCKED_STATUSES)}, "deleted_at": None},
+        {
+            "patient_id": pid,
+            "id": {"$ne": eid},
+            "$or": [{"status": {"$in": list(LOCKED_STATUSES)}}, {"open_addendum_id": {"$ne": None}}],
+            "deleted_at": None,
+        },
         1000,
         sort=[("encounter_at", -1)],
     )
@@ -249,7 +279,8 @@ async def sync_long_term_list(repo: ClinicalRepo, enc: dict, addendum: Optional[
     )
     own = {m["source_item_key"]: m for m in listed if m.get("source_encounter_id") == eid}
     # Only entries from elsewhere count as repeats: this encounter's own may still hold the values before a correction.
-    elsewhere = {identity(m) for m in listed if m.get("source_encounter_id") != eid}
+    others_listed = [m for m in listed if m.get("source_encounter_id") != eid]
+    elsewhere = {identity(m) for m in others_listed} | {identity(as_prescribed(m)) for m in others_listed}
     changed = [
         i
         for i in await latest_items(repo, eid)

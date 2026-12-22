@@ -74,11 +74,9 @@ def build_hub_documents_router(
         if not (enc.get("patient_id") and patient):
             raise HTTPException(422, "Link a patient before making documents")
         st = await structured_summary(repo, engine, enc)
-        rx = await docs.discharge_prescription(repo, enc) if body.doc_type == "discharge_summary" else ""
-        extra = await docs.heart_facts(repo, enc) + (["", "Prescription:", rx] if rx else [])
-        facts = docs.facts_text(st, patient, extra)
+        facts = docs.facts_text(st, patient, await docs.heart_facts(repo, enc))
         if not facts:
-            raise HTTPException(422, "Nothing is recorded in this encounter yet")
+            raise HTTPException(422, "Nothing is recorded in the history or examination yet")
         if not burst_ok(repo.uid):
             raise HTTPException(429, "Too many documents in a short time. Please wait a moment and retry.")
         await check_and_increment_usage(repo.user, "ai_generation", enforce=False)
@@ -89,7 +87,8 @@ def build_hub_documents_router(
         # The model call can take minutes; the encounter may have been completed or removed meanwhile.
         enc = await get_enc(repo, eid)
         editable(enc)
-        doc = await docs.save_ai_document(repo, enc, body.doc_type, text + docs.exact_sections(st, rx), LLM_MODEL)
+        exact = await docs.exact_text(repo, enc, body.doc_type)
+        doc = await docs.save_ai_document(repo, enc, body.doc_type, text, exact, LLM_MODEL)
         await touch(repo, enc, history=False)
         return doc
 

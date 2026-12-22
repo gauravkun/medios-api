@@ -142,6 +142,40 @@ def test_addendum_unlocks_logs_changes_and_locks_again(locked):
     assert {"encounter_reopened", "encounter_addendum_finalised"} <= actions
 
 
+def test_nothing_saved_in_an_addendum_is_missing_from_its_log(locked):
+    d, e = locked["doc"], f"/clinical/encounters/{locked['eid']}"
+    aid = start(d, locked["eid"])["id"]
+    pulse = {"pulse_rate": 72, "sbp": 118, "dbp": 76}
+    d.ok("PUT", f"{e}/pulse-bp", json={"data": pulse, "note_text": "Regular"})
+    neuro = {"case_text": "Tremor.", "exam_done": ["Fundoscopy"]}
+    d.ok("PUT", f"{e}/neuro", json=neuro)
+    d.ok("POST", f"{e}/addenda/{aid}/finalise")
+
+    aid = start(d, locked["eid"])["id"]
+    d.ok("PUT", f"{e}/pulse-bp", json={"data": {**pulse, "pulse_rate": 128}, "note_text": "Regular"})  # same note
+    d.ok("PUT", f"{e}/neuro", json={**neuro, "exam_done": ["Plantar reflex"]})
+    d.ok("POST", f"{e}/addenda/{aid}/finalise")
+    log = {c["label"]: c for c in d.ok("GET", f"{e}/addenda/{aid}")["changes"]}
+    change = log["Pulse & blood pressure examination"]
+    assert "Pulse rate: 72 /min" in change["from"] and "Pulse rate: 128 /min" in change["to"]
+    change = log["Neurology findings"]
+    assert "Fundoscopy" in change["from"] and "Plantar reflex" in change["to"]
+
+
+def test_a_patient_linked_in_an_addendum_is_in_the_log(people):
+    d = people[0]
+    pid, eid = d.patient(), d.encounter(None)
+    e = f"/clinical/encounters/{eid}"
+    d.no_medicines(eid)
+    mdb.clinical_encounters.update_one({"id": eid}, {"$set": {"status": "completed"}})  # before the rule existed
+    aid = start(d, eid)["id"]
+    d.ok("PATCH", e, json={"patient_id": pid})
+    d.ok("POST", f"{e}/addenda/{aid}/finalise")
+    (change,) = [c for c in d.ok("GET", f"{e}/addenda/{aid}")["changes"] if c["label"] == "Patient"]
+    assert change["action"] == "added" and change["from"] is None
+    assert change["to"].startswith("Synthia Testcase · ") and pid not in change["to"]
+
+
 def test_second_addendum_does_not_change_the_first_log(locked):
     d, e = locked["doc"], f"/clinical/encounters/{locked['eid']}"
     first = start(d, locked["eid"])

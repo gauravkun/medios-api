@@ -1,7 +1,8 @@
 """General-instruction bundles offered with a prescription (ADR-029). DRAFT patient advice for a doctor to review.
 
 Every item names the guidance it is based on; each source below was opened when the item was written (December 2026).
-Indian food and tobacco examples are ours, not the source's. No drug names, doses or personal targets.
+Indian food and tobacco examples are ours, not the source's. No doses or personal targets, and no drug names
+except the two that change how low sugar is treated.
 When wording changes, raise the bundle's `version`; keep item ids. Saved prescriptions keep their own copy of the text.
 """
 
@@ -17,6 +18,7 @@ WHO_ACTIVITY = "WHO guidelines on physical activity and sedentary behaviour, 202
 WHO_TOBACCO = "WHO fact sheet: Tobacco, 26 June 2026"
 CDC_FEET = "CDC: Your feet and diabetes, 2024"
 CDC_LOW_SUGAR = "CDC: Treatment of low blood sugar, 2024"
+ACARBOSE_LABEL = "Acarbose tablets, US label (DailyMed), 2026: treat low sugar with glucose, not table sugar"
 CDC_MEASURE_BP = "CDC: Measuring your blood pressure, 2026"
 NHS_SPRAIN = "NHS: Sprains and strains, reviewed April 2024"
 NHS_HEAT = "WWL Teaching Hospitals NHS Foundation Trust leaflet Phy 050: Heat therapy, 2026"
@@ -166,10 +168,18 @@ BUNDLES: List[Bundle] = [
             ),
             _item(
                 "treat_low_sugar",
-                "If your blood sugar is below 70 mg/dL and you are fully awake, take 1 tablespoon of sugar or half a "
-                "cup of fruit juice. Check again after 15 minutes, repeat if still low, then eat a snack or meal.",
-                CDC_LOW_SUGAR,
+                "If your blood sugar is below 70 mg/dL, or you feel shaky or sweaty and cannot test, take 3 to 4 glucose "
+                "tablets if you are fully awake. Check again after 15 minutes, repeat if still low, then eat a snack "
+                "or meal.",
+                f"{CDC_LOW_SUGAR} (what to do without a meter is ours)",
                 RSSDI,
+            ),
+            _item(
+                "low_sugar_table_sugar",
+                "If you have no glucose tablets, take 1 tablespoon of sugar or half a cup of fruit juice. This does not "
+                "work well enough if you take acarbose or voglibose: keep glucose with you.",
+                CDC_LOW_SUGAR,
+                f"{ACARBOSE_LABEL} (voglibose belongs to the same class)",
             ),
             _item(
                 "low_sugar_emergency",
@@ -177,7 +187,7 @@ BUNDLES: List[Bundle] = [
                 "at once.",
                 f"{CDC_LOW_SUGAR}: sugar by mouth only when awake and able to swallow (wording for families is ours)",
             ),
-            _item("carry_sugar", "Always carry sugar or glucose with you.", CDC_LOW_SUGAR),
+            _item("carry_sugar", "Always carry glucose tablets or glucose powder with you.", CDC_LOW_SUGAR),
             _item(
                 "ask_before_fasting",
                 "Talk to your doctor before any religious fast. End the fast at once if your sugar goes low.",
@@ -198,7 +208,7 @@ BUNDLES: List[Bundle] = [
                 "salt_substitute",
                 "Do not use low-sodium (potassium) salt unless your doctor says it is safe for you, above all if you "
                 "have kidney disease.",
-                WHO_DIET,
+                f"{WHO_DIET}: lower-sodium salt suits people not at risk of high potassium (this wording is stricter)",
             ),
             MORE_PLANTS,
             WALK_MOST_DAYS,
@@ -276,8 +286,7 @@ BUNDLES: List[Bundle] = [
                 "cold_use",
                 "For a new sprain or swelling, hold ice wrapped in a cloth on it for up to 20 minutes, every 2 to 3 "
                 "hours, for the first 2 to 3 days. Check the skin every few minutes.",
-                NHS_SPRAIN,
-                NHS_HEAT_COLD,
+                f"{NHS_SPRAIN} ({NHS_HEAT_COLD} gives 10 minutes at most)",
             ),
             _item(
                 "cold_avoid",

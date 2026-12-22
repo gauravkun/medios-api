@@ -21,6 +21,8 @@ from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from app.core.clock import clinic_day
+
 MISSING = "[?]"
 MISSING_NOTE = f"Note: some characters could not be printed and are shown as {MISSING}. Read the full text in MediOS."
 
@@ -115,7 +117,7 @@ def _hub_prescription(doc: dict) -> list:
     """Prescription made from an encounter (ADR-030): amendments first, so an amended copy is recognised at once."""
     story: list = []
     for a in doc.get("amendments") or []:
-        line = f"Amended (addendum {a.get('seq')}), {str(a.get('at') or '')[:10]} - version {a.get('version')}"
+        line = f"Amended (addendum {a.get('seq')}), {clinic_day(a.get('at'))} - version {a.get('version')}"
         story.append(Paragraph(_safe(line), META))
     medicines = doc.get("medications") or []
     if medicines:
@@ -177,7 +179,7 @@ def build_pdf(doc: dict, patient: Optional[dict], user: dict) -> bytes:
         f"<b>Doctor:</b> {_safe(user.get('name'))} &nbsp;&nbsp; "
         f"<b>Reg No:</b> {_safe(prof.get('registration_number') or '-')}<br/>"
         f"<b>Patient:</b> {_safe(name)} &nbsp;&nbsp; <b>MRN:</b> {_safe(patient.get('mrn') or '-')}<br/>"
-        f"<b>Date:</b> {_safe((doc.get('created_at') or '')[:10])}"
+        f"<b>Date:</b> {_safe(clinic_day(doc.get('created_at')))}"
     )
     story = [
         Paragraph("MediOS", BRAND),
@@ -190,6 +192,8 @@ def build_pdf(doc: dict, patient: Optional[dict], user: dict) -> bytes:
         Paragraph(_safe(title), TITLE),
         Spacer(1, 4),
     ]
+    if doc.get("ai_generated") and doc.get("source") == "hub":
+        story.append(Paragraph("Drafted with AI. Check before use.", META))
     printed = [meta, clinic, title, *(doc.get(k) for k in ("content", "medications", "general_instructions"))]
     if MISSING in printable(json.dumps(printed, ensure_ascii=False, default=str)):
         story.append(Paragraph(f"<b>{MISSING_NOTE}</b>", META))

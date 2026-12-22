@@ -1,6 +1,6 @@
 # Spec: the encounter hub as the only encounter form
 
-Status: accepted (owner decisions of 2026-12-23) · ADRs: ADR-027 to ADR-031
+Status: accepted (owner decisions of 2026-12-23) · ADRs: ADR-027 to ADR-033
 
 The clinical encounter (`/api/clinical/encounters`) becomes the one encounter form. This file is the contract
 between the API and `medios-app`; the owner's decisions are marked **(owner)**.
@@ -32,11 +32,14 @@ finalised_by, finalised_by_name}`. `GET /clinical/encounters/{eid}` adds `locked
 
 How the change log is built: append-only rows written while an addendum is open carry `addendum_id` (retractions carry
 `retracted_addendum_id`). Records edited in place (encounter fields, heart workup, ECG review, documents) are compared
-with a snapshot taken when the addendum started, kept in `encounter_addendum_snapshots` (insert-only).
+with a snapshot taken when the addendum started, kept in `encounter_addendum_snapshots` (insert-only). A change the log
+cannot show in words (for example a hidden setting) still appears, as "Saved again".
 
 Lock hooks (`app/clinical/encounter_hooks.py`): `BEFORE_LOCK` may refuse with an HTTP error; `AFTER_LOCK` runs once the
 encounter is locked and must be idempotent. If an after-lock step fails the encounter stays locked with
-`after_lock_pending: true`, and the steps run again the next time the encounter is opened.
+`after_lock_pending: true`, and the steps run again the next time the encounter is opened. The `BEFORE_LOCK` checks run
+once more after the lock is on, because a removal can land in between; if they fail the lock is taken back. A write that
+was already on its way and lands after the lock runs the after-lock steps again.
 
 Errors: a locked write answers **409** with `Encounter is completed. Start an addendum to make changes.`
 
@@ -79,19 +82,22 @@ instructions, source, source_medication_id, supersedes, addendum_id, entered_by,
 | `PUT /prescription/plan` | `{no_medicines, general_instructions: [{bundle_key?, item_id?, text (1-500)}] (<=40)}` | `{no_medicines, general_instructions}` |
 | `GET /clinical/instruction-bundles` | | `{bundles: [{key, version, title, review_status, items: [{id, text, basis}]}]}` |
 
-- `items` = the latest active revision of each medicine, in the order added. An exact repeat (same name, strength and
-  frequency) is 409. `no_medicines: true` with active medicines is 422.
-- `patient_medicines` = the patient's long-term list: `{id, generic_name, brand_name, strength, frequency, duration,
-  time_of_day, instructions, created_at, source_encounter_id, on_prescription}`.
+- `items` = the latest active revision of each medicine, in the order added. An exact repeat is 409:
+  same name, strength and frequency, unless both lines give a time of day or `instructions` and these differ (20 units in
+  the morning, 10 units at night). `no_medicines: true` with active medicines is 422.
+- `patient_medicines` = the patient's long-term list: `{id, generic_name, brand_name, strength, route, indication, frequency,
+  duration, time_of_day, instructions, created_at, source_encounter_id, on_prescription}`.
 - `document` = `{id, version, updated_at} | null`, the prescription document.
 - Completing needs a linked patient (422). `PATCH /clinical/encounters/{eid}` `{patient_id}` links one while the encounter
   has none and is unlocked; an encounter never moves to another patient (409).
 - `no_medicines` and `general_instructions` live on the encounter as `prescription: {...}`.
 - **(owner)** After locking, every active medicine joins the patient's long-term list (`patient_medications`); an entry
-  with the same name, strength and frequency is not repeated, and a different dose is **kept alongside** the old one.
+  with the same name, strength, frequency, time of day and `instructions` is not repeated, and anything else is **kept
+  alongside** the old one: a dose is often typed as "10 units" in the instructions. The route and purpose of an older entry
+  count as part of its instructions, because the app writes them there ("Route: IM. For: pain").
   When an addendum *corrects or removes* an item this encounter itself added, that encounter's own entry follows the
   correction (removed ones are soft-deleted), so a typing error does not stay on the list as a second dose. If another
-  completed encounter still prescribes the earlier medicine, it stays listed under that encounter.
+  completed encounter (one with an open addendum included) still prescribes the earlier medicine, it stays listed under that encounter.
 - **(owner)** General-instruction bundles for MASLD, diabetes, hypertension and other chronic disease (fomentation,
   walking and so on). The shipped text is `review_status: "draft"` until the owner has reviewed it.
 
@@ -100,13 +106,18 @@ instructions, source, source_medication_id, supersedes, addendum_id, entered_by,
 - `POST /clinical/encounters/{eid}/documents` `{doc_type: "full_history" | "discharge_summary"}` -> 201 document (AI
   draft). Only while the encounter is unlocked. Stored in `documents` with `encounter_id` = hub id and `source: "hub"`.
   422 when no patient is linked or nothing is recorded. The neurology findings, the engine results and (discharge summary)
-  the exact prescription are appended word for word after the model's text.
+  the exact prescription are appended word for word after the model's text. The medicines are not sent to the model. The
+  appended part is kept up to date: after every change of the prescription before completion, on completion, and when an
+  addendum is finalised. If the doctor edited that part, their text stays and the new part is added under its own heading.
 - `GET /clinical/encounters/{eid}/documents` -> `{documents: [{id, type, title, source, version, ai_generated, read_only,
   amendments, amendments_count, created_at, updated_at}]}`: hub documents and the linked heart workup's, newest first.
 - **(owner)** The prescription document is created when the encounter is completed and **updated in place** when an
   addendum is finalised: `version` goes up, and `amendments: [{addendum_id, seq, at, by, by_name, version}]` records each
   change (the earlier text is in the addendum snapshot). It is read-only: `PATCH /documents/{id}` answers 409.
-- Names, record numbers, phone numbers and similar identifiers are removed before text goes to the AI provider.
+- Names, record numbers, phone numbers, birth dates and similar identifiers are removed before text goes to the AI
+  provider, for the hub documents and for the history summary. Other clinical dates stay.
+- PDFs print dates as the day in India and mark AI text with "Drafted with AI. Check before use."
+- `POST /documents/generate` answers 409 for a prescription on a heart workup that belongs to a hub encounter.
 
 ## 5. Drafts and Home (ADR-031)
 
@@ -129,12 +140,17 @@ One reader service with a provider per task, so MedGemma can replace Claude by c
 - `POST /medications/extract` `{attachment_id}`: photo or PDF -> `{medications, pages, pages_failed, items_unread,
   reader}`. `pages` is the page count, `pages_failed` the page numbers that could not be read, `items_unread` how many
   medicines were seen but left out as illegible, `reader` = `{provider, model}`. A drafted medicine may have only a brand
-  name. PDFs up to 10 pages.
+  name. PDFs up to 10 pages. A page counts as failed when part of it was lost (a cut-off or damaged file). Files are
+  opened in a separate process with a limit of 60 seconds (ADR-033).
 - `POST /clinical/lab-reports/read` `{attachment_id}` -> a **draft** `{report, pages, pages_failed, items_unread, reader}`; nothing
   saved.
 - `POST /clinical/lab-reports` (doctor-confirmed) `{patient_id, encounter_id?, attachment_id?, reader?, title, lab_name,
-  report_date, collected_date, results, notes}` -> 201; `GET /clinical/lab-reports?patient_id=&limit=&skip=` -> `{reports,
+  report_date, collected_date, results, notes}` -> 201 (422 when the encounter has no patient yet); `GET /clinical/lab-reports?patient_id=&limit=&skip=` -> `{reports,
   total}`;
   `GET /clinical/lab-reports/{id}`; `POST /clinical/lab-reports/{id}/retract` `{reason}`.
+- A file with results of two laboratories, or with two dates, leaves the laboratory and/or dates empty and counts it in
+  `items_unread`, so the doctor fills them in. Numbers are kept as printed ("13.50").
+- ECG: three readings are merged. ST elevation, ST depression, T-wave inversion and urgent flags that any reading reported
+  are kept, and `consensus.disagreement` is true when the readings differ on any of them.
 - `POST /ecg/analyze` uses the ECG provider and records which provider and model read the tracing.
 - Abnormal flags are stored only as printed on the report. Nothing is interpreted.

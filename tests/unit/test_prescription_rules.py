@@ -55,6 +55,29 @@ def test_same_medicine_ignores_case_and_spaces_only():
     assert rx.identity(med(None, brand_name="Glycomet")) == rx.identity(med("Glycomet"))
 
 
+def test_a_dose_typed_outside_the_frequency_is_another_entry():
+    glargine = med("Insulin glargine", "100 IU/mL", None, time_of_day=["night"], instructions="10 units")
+    assert rx.identity(glargine) != rx.identity({**glargine, "instructions": "22 units"})
+    assert rx.identity(med(time_of_day=["morning"])) != rx.identity(med(time_of_day=["morning", "night"]))
+    assert rx.identity(med(time_of_day=["night", "morning"])) == rx.identity(med(time_of_day=["morning", "night"]))
+    assert rx.identity(med(time_of_day=None, instructions="")) == rx.identity(med())
+
+
+def test_a_repeat_on_one_prescription():
+    morning = med("Insulin", "100 IU/mL", None, time_of_day=["morning"], instructions="20 units")
+    night = {**morning, "time_of_day": ["night"], "instructions": "10 units"}
+    assert rx.repeats(morning, {**morning, "generic_name": "INSULIN "}) and not rx.repeats(morning, night)
+    assert rx.repeats(med(), med(time_of_day=["night"], instructions="After food"))  # a blank tells nothing apart
+    assert not rx.repeats(med(), med(strength="1 g"))
+
+
+def test_route_and_purpose_of_a_long_term_entry_go_under_how_to_take_it():
+    entry = med(instructions="After food.", route="IM", indication="pain")
+    assert rx.as_prescribed(entry)["instructions"] == "After food. Route: IM. For: pain"
+    assert rx.as_prescribed(med(route="oral"))["instructions"] == "Route: oral"
+    assert rx.as_prescribed(med(instructions="After food.")) == med(instructions="After food.")
+
+
 def test_an_active_medicine_outweighs_the_no_medicines_mark():
     enc = {"patient_id": "p", "prescription": {"no_medicines": True}}
     assert rx.plan_of(enc, []) == {"no_medicines": True, "general_instructions": []}

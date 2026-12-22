@@ -46,6 +46,7 @@ from .encounter_facts import (
     structured_summary,
 )
 from .engines import HistoryAndChecklistEngine
+from .redact import redact
 
 STATES = Literal["positive", "negative", "unknown", "not_assessed", "not_applicable", "unable_to_obtain"]
 RESP_SOURCES = Literal["patient_reported", "carer_reported", "clinician_observed", "record_reviewed", "other"]
@@ -855,7 +856,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
         "denied/absent. Items under unknown_or_unassessed or no_response must NEVER be written as absent — "
         "either say they were not assessed/unknown or omit them. (3) No diagnosis, differential, "
         "interpretation, likelihood, investigation or treatment advice. (4) Plain text, third person, "
-        "no headings, under 180 words."
+        "no headings, under 180 words. (5) [removed] stands for a deleted identifier: leave it out, never guess it."
     )
 
     @r.post("/encounters/{eid}/history-summary", status_code=201)
@@ -885,10 +886,18 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
                 "free_text_complaints": st["free_text_complaints"],
             }
             try:
-                ai_text = (await ai_generate(HPI_SYSTEM, "FACTS:\n" + json.dumps(facts, default=str))).strip()
+                patient = await repo.db.patients.find_one(
+                    {"id": enc.get("patient_id"), "owner_id": repo.uid}, {"_id": 0}
+                )
+                # ensure_ascii would hide names in Indian scripts from the redaction
+                text = redact(json.dumps(facts, default=str, ensure_ascii=False), patient)
+                ai_text = (await ai_generate(HPI_SYSTEM, "FACTS:\n" + text)).strip()
                 flags = ai_flags(ai_text, st)
             except Exception:
                 ai_err = "AI draft unavailable — deterministic summary shown"
+            # The model call can take minutes; the encounter may have been completed or removed meanwhile.
+            enc = await get_enc(repo, eid)
+            editable(enc)
         prev = await repo.find(S.HISTORY_SUMMARIES, {"encounter_id": eid}, 1, sort=[("version", -1)])
         version = (prev[0]["version"] + 1) if prev else 1
         resp_ids = sorted(v["id"] for c in await checklists_for(repo, engine, enc) for v in c["responses"].values())

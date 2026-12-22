@@ -34,7 +34,15 @@ PUBLIC_FIELDS = (
     "finalised_by_name",
 )
 # Fields edited in place, so only a snapshot can show what an addendum changed. Append-only rows are stamped instead.
-ENCOUNTER_FIELDS = ("setting", "encounter_at", "context", "history_status", "complaints", "prescription")
+ENCOUNTER_FIELDS = (
+    "patient_id",
+    "setting",
+    "encounter_at",
+    "context",
+    "history_status",
+    "complaints",
+    "prescription",
+)
 LEGACY_FIELDS = (
     "complaints",
     "history",
@@ -130,6 +138,14 @@ async def retry_after_lock(repo: ClinicalRepo, enc: dict) -> dict:
     return await _run_after_lock(repo, enc, finalised[-1] if finalised else None)
 
 
+async def run_after_lock_again(repo: ClinicalRepo, enc: dict) -> dict:
+    """For a save that landed just after the lock."""
+    marked = await repo.update_if(
+        S.CLINICAL_ENCOUNTERS, enc["id"], {"status": enc["status"]}, {"after_lock_pending": True}
+    )
+    return await retry_after_lock(repo, marked) if marked else enc
+
+
 async def _legacy_complete(repo: ClinicalRepo, enc: dict) -> None:
     if enc.get("legacy_encounter_id"):
         # keep the linked cardio/ECG workup encounter in step (no orphan drafts)
@@ -139,6 +155,41 @@ async def _legacy_complete(repo: ClinicalRepo, enc: dict) -> None:
         )
 
 
+async def _check_before_lock(repo: ClinicalRepo, enc: dict) -> None:
+    for check in encounter_hooks.BEFORE_LOCK:
+        await check(repo, enc)
+
+
+async def _confirm_lock(repo: ClinicalRepo, fresh: dict, undo: Dict[str, Any], aid: Optional[str] = None) -> None:
+    """The checks once more, now that the lock is on. A medicine removed between the first check and the lock would
+    otherwise leave a completed encounter without a prescription. On failure the lock is taken back."""
+    try:
+        await _check_before_lock(repo, fresh)
+    except HTTPException as refused:
+        back = await repo.update_if(
+            S.CLINICAL_ENCOUNTERS,
+            fresh["id"],
+            {
+                "status": fresh["status"],
+                "open_addendum_id": None,
+                "after_lock_pending": True,
+                **({"addenda.id": aid} if aid else {}),
+            },
+            {**undo, "after_lock_pending": False},
+            push={
+                "status_history": {
+                    "status": undo["status"],
+                    "at": iso(),
+                    "by": repo.actor_id,
+                    "reason": "completion undone: the prescription changed at the same moment",
+                }
+            },
+        )
+        if not back:
+            raise HTTPException(409, "The encounter changed elsewhere; reload first") from refused
+        raise
+
+
 async def change_status(repo: ClinicalRepo, enc: dict, target: str) -> dict:
     """PATCH status. Entering a locked state runs the checks and hooks; an open addendum is finalised instead."""
     current = open_one(enc)
@@ -146,8 +197,7 @@ async def change_status(repo: ClinicalRepo, enc: dict, target: str) -> dict:
         return await finalise(repo, enc, current["id"], target)
     entering_lock = target in LOCKED_STATUSES and not is_locked(enc)
     if entering_lock:
-        for check in encounter_hooks.BEFORE_LOCK:
-            await check(repo, enc)
+        await _check_before_lock(repo, enc)
     changes: Dict[str, Any] = {"status": target, **({"after_lock_pending": True} if entering_lock else {})}
     fresh = await repo.update_if(
         S.CLINICAL_ENCOUNTERS,
@@ -158,6 +208,8 @@ async def change_status(repo: ClinicalRepo, enc: dict, target: str) -> dict:
     )
     if not fresh:
         raise HTTPException(409, "The encounter changed elsewhere; reload first")
+    if entering_lock:
+        await _confirm_lock(repo, fresh, {"status": enc["status"]})
     await repo.audit(
         "encounter_updated",
         S.CLINICAL_ENCOUNTERS,
@@ -236,8 +288,7 @@ async def finalise(repo: ClinicalRepo, enc: dict, aid: str, target: Optional[str
         raise AccessDenied("addendum not found")
     if current.get("finalised_at"):
         return await retry_after_lock(repo, enc)
-    for check in encounter_hooks.BEFORE_LOCK:
-        await check(repo, enc)
+    await _check_before_lock(repo, enc)
     # Never less locked than before the addendum, and "closed" when the caller asks for it.
     status = "closed" if "closed" in (current["reopened_from"], target) else "completed"
     now = iso()
@@ -265,6 +316,8 @@ async def finalise(repo: ClinicalRepo, enc: dict, aid: str, target: Optional[str
     )
     if not fresh:
         raise HTTPException(409, "The encounter changed elsewhere; reload first")
+    undo = {f"addenda.$.{f}": None for f in ("finalised_at", "finalised_by", "finalised_by_name")}
+    await _confirm_lock(repo, fresh, {"status": "in_progress", "open_addendum_id": aid, **undo}, aid)
     await repo.audit(
         "encounter_addendum_finalised",
         S.CLINICAL_ENCOUNTERS,
