@@ -81,8 +81,7 @@ class Doctor:
 
     def no_medicines(self, eid: str) -> None:
         body = {"no_medicines": True, "general_instructions": []}
-        r = self.call("PUT", f"/clinical/encounters/{eid}/prescription/plan", json=body)
-        assert r.status_code in (200, 404), r.text  # 404 until the prescription routes exist
+        self.ok("PUT", f"/clinical/encounters/{eid}/prescription/plan", json=body)
 
     def complete(self, eid: str) -> dict:
         """Completes an encounter whose prescription is already settled."""

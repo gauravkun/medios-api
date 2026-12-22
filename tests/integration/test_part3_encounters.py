@@ -394,6 +394,9 @@ def test_15_concurrent_and_repeated_saves(ctx):
 
 def test_16_lifecycle_and_reopen(ctx):
     eid = ctx["encs"][0]
+    assert call("PATCH", f"/clinical/encounters/{eid}", json={"status": "completed"}).status_code == 422
+    plan = {"no_medicines": True, "general_instructions": []}  # completing needs a settled prescription (ADR-029)
+    assert call("PUT", f"/clinical/encounters/{eid}/prescription/plan", json=plan).status_code == 200
     assert call("PATCH", f"/clinical/encounters/{eid}", json={"status": "completed"}).status_code == 200
     assert put(eid, items(eid)["sweating"]["id"], state="unknown").status_code == 409
     assert call("PATCH", f"/clinical/encounters/{eid}", json={"status": "in_progress"}).status_code == 409

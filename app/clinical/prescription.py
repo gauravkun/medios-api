@@ -1,28 +1,249 @@
-"""Prescription of one encounter (ADR-029)."""
+"""Prescription of one encounter (ADR-029): request bodies, the rules for medicines, and the steps around locking.
+
+Medicines are append-only revisions. The "no medicines needed" mark and the general instructions live on the
+encounter as `prescription`.
+"""
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+import uuid
+from typing import Annotated, Any, Dict, List, Literal, Mapping, Optional, Tuple
+
+from fastapi import HTTPException
+from pydantic import BeforeValidator, Field, StringConstraints, field_validator
+from pymongo.errors import DuplicateKeyError
 
 from . import schema as S
 from .access import ClinicalRepo
+from .encounter_common import LOCKED_STATUSES, Strict, iso, stamp
+
+# The patient's long-term list is older than ClinicalRepo and not one of its collections: name owner_id in every query.
+LONG_TERM = "patient_medications"
+TIMES = ("morning", "afternoon", "evening", "night")
+MEDICINE_TEXT = ("generic_name", "strength", "frequency", "duration", "time_of_day", "instructions")
+CHANGED_ELSEWHERE = "The prescription changed elsewhere; reload and check it first"
 
 
-async def active_items(repo: ClinicalRepo, eid: str) -> List[dict]:
-    """Latest revision of every medicine that has not been removed, in the order they were first added."""
+# ---------------- request bodies ----------------
+def _one_line(v: Any) -> Any:
+    return " ".join(v.split()) if isinstance(v, str) else v
+
+
+def _one_line_or_none(v: Any) -> Any:
+    return (_one_line(v) or None) if isinstance(v, str) else v
+
+
+def _text_or_none(v: Any) -> Any:
+    return (v.strip() or None) if isinstance(v, str) else v
+
+
+Line = Annotated[Optional[Annotated[str, StringConstraints(max_length=200)]], BeforeValidator(_one_line_or_none)]
+Ref = Annotated[Optional[Annotated[str, StringConstraints(max_length=64)]], BeforeValidator(_text_or_none)]
+
+
+class MedicineIn(Strict):
+    generic_name: Annotated[str, StringConstraints(min_length=1, max_length=200), BeforeValidator(_one_line)]
+    strength: Line = None
+    frequency: Line = None
+    duration: Line = None
+    time_of_day: List[Literal["morning", "afternoon", "evening", "night"]] = Field(default_factory=list, max_length=4)
+    instructions: Annotated[
+        Optional[Annotated[str, StringConstraints(max_length=1000)]], BeforeValidator(_text_or_none)
+    ] = None
+    source: Literal["manual", "photo", "patient_list"] = "manual"
+    source_medication_id: Ref = None
+
+    @field_validator("time_of_day")
+    @classmethod
+    def _in_day_order(cls, v: List[str]) -> List[str]:
+        return [t for t in TIMES if t in v]
+
+
+class MedicinesIn(Strict):
+    items: List[MedicineIn] = Field(min_length=1, max_length=30)
+
+
+class MedicineEdit(MedicineIn):
+    expected_revision: int = Field(ge=1)
+
+
+class RemoveIn(Strict):
+    expected_revision: int = Field(ge=1)
+
+
+class InstructionIn(Strict):
+    bundle_key: Ref = None
+    item_id: Ref = None
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+class PlanIn(Strict):
+    no_medicines: bool
+    general_instructions: List[InstructionIn] = Field(max_length=40)
+
+
+# ---------------- rules ----------------
+def _same(v: Optional[str]) -> str:
+    return "".join((v or "").split()).casefold()
+
+
+def identity(m: Mapping[str, Any]) -> Tuple[str, str, str]:
+    """Two entries are the same medicine when name, strength and frequency match, ignoring case and spaces."""
+    name = m.get("generic_name") or m.get("brand_name")  # older long-term entries may hold only a brand name
+    return _same(name), _same(m.get("strength")), _same(m.get("frequency"))
+
+
+def plan_of(enc: dict, active: List[dict]) -> dict:
+    """An active medicine outweighs the "no medicines" mark: the two saves can cross, and showing "none" next to a
+    prescribed drug would be the dangerous answer."""
+    p = enc.get("prescription") or {}
+    return {
+        "no_medicines": bool(p.get("no_medicines")) and not active,
+        "general_instructions": p.get("general_instructions") or [],
+    }
+
+
+def missing(enc: dict, active: List[dict]) -> Optional[str]:
+    """What still has to happen before the encounter can be completed; None when it is ready."""
+    if not enc.get("patient_id"):
+        return "Link a patient before completing this encounter."
+    if not active and not plan_of(enc, active)["no_medicines"]:
+        return "Add the prescription first, or mark that no medicines are needed."
+    return None
+
+
+# ---------------- reading ----------------
+async def latest_items(repo: ClinicalRepo, eid: str) -> List[dict]:
+    """Latest revision of every medicine, removed ones included, in the order they were first added."""
     rows = await repo.find(S.ENCOUNTER_PRESCRIPTION_ITEMS, {"encounter_id": eid}, 5000, sort=[("revision", 1)])
     first: Dict[str, str] = {}
     last: Dict[str, dict] = {}
     for r in rows:
         first.setdefault(r["item_key"], r["created_at"])
         last[r["item_key"]] = r
-    live = [r for r in last.values() if r["status"] == "active"]
-    return sorted(live, key=lambda r: (first[r["item_key"]], r["item_key"]))
+    return sorted(last.values(), key=lambda r: (first[r["item_key"]], r["item_key"]))
 
 
+async def active_items(repo: ClinicalRepo, eid: str) -> List[dict]:
+    """Latest revision of every medicine that has not been removed, in the order they were first added."""
+    return [r for r in await latest_items(repo, eid) if r["status"] == "active"]
+
+
+# ---------------- writing ----------------
+async def set_on_encounter(repo: ClinicalRepo, eid: str, changes: dict) -> dict:
+    """Writes prescription fields on the encounter, only while it is unlocked, and returns the current encounter.
+    The filter is "not locked" and not the exact status read, so the first save of another section (draft ->
+    in_progress) is not reported as a conflict."""
+    fields = {f"prescription.{k}": v for k, v in changes.items()}
+    fresh = await repo.update_if(
+        S.CLINICAL_ENCOUNTERS,
+        eid,
+        {"status": {"$nin": list(LOCKED_STATUSES)}, "deleted_at": None},
+        {**fields, "prescription.updated_at": iso(), "prescription.updated_by": repo.actor_id},
+    )
+    if not fresh:
+        raise HTTPException(409, "The encounter changed elsewhere; reload first")
+    return fresh
+
+
+async def add_revision(repo: ClinicalRepo, enc: dict, item_key: str, prev: Optional[dict], data: dict) -> dict:
+    """The unique index on (encounter, item, revision) decides between two saves made at the same time."""
+    row = {
+        **data,
+        "encounter_id": enc["id"],
+        "item_key": item_key,
+        "revision": prev["revision"] + 1 if prev else 1,
+        "supersedes": prev["id"] if prev else None,
+        "patient_id": enc.get("patient_id"),
+        "entered_by": repo.actor_id,
+        **stamp(enc),
+    }
+    try:
+        return await repo.insert(S.ENCOUNTER_PRESCRIPTION_ITEMS, row)
+    except DuplicateKeyError as ex:
+        raise HTTPException(409, CHANGED_ELSEWHERE) from ex
+
+
+# ---------------- around the lock ----------------
 async def require_ready(repo: ClinicalRepo, enc: dict) -> None:
     """BEFORE_LOCK: refuse to complete without a linked patient and a prescription."""
+    problem = missing(enc, await active_items(repo, enc["id"]))
+    if problem:
+        raise HTTPException(422, problem)
 
 
 async def sync_long_term_list(repo: ClinicalRepo, enc: dict, addendum: Optional[dict]) -> None:
-    """AFTER_LOCK: prescribed medicines join the patient's long-term list."""
+    """AFTER_LOCK: prescribed medicines join the patient's long-term list.
+
+    Each medicine owns at most one entry, whose `_id` is built from the encounter and item, so two runs at the same
+    time write the same entry. `source_revision` records what was last copied: an unchanged medicine is left alone,
+    even if its entry was removed from the list since.
+    """
+    pid, eid = enc.get("patient_id"), enc["id"]
+    if not pid:
+        return
+    entries = repo.db[LONG_TERM]
+    listed = await entries.find(
+        {
+            "owner_id": repo.uid,
+            "patient_id": pid,
+            "$or": [{"deleted_at": None}, {"source_encounter_id": eid}],
+        },
+        {"_id": 0},
+    ).to_list(None)
+    own = {m["source_item_key"]: m for m in listed if m.get("source_encounter_id") == eid}
+    # Only entries from elsewhere count as repeats: this encounter's own may still hold the values before a correction.
+    elsewhere = {identity(m) for m in listed if m.get("source_encounter_id") != eid}
+
+    for item in await latest_items(repo, eid):
+        key, mine = item["item_key"], own.get(item["item_key"])
+        if mine and mine["source_revision"] == item["revision"]:
+            continue
+        this_entry = {"_id": f"{eid}:{key}", "owner_id": repo.uid}
+        now, action = iso(), "long_term_medicine_saved"
+        if item["status"] == "active" and identity(item) not in elsewhere:
+            try:
+                saved = await entries.find_one_and_update(
+                    this_entry,
+                    {
+                        "$set": {
+                            **{f: item.get(f) for f in MEDICINE_TEXT},
+                            "source_revision": item["revision"],
+                            "deleted_at": None,
+                            "updated_at": now,
+                        },
+                        "$setOnInsert": {
+                            "id": str(uuid.uuid4()),
+                            "patient_id": pid,
+                            "encounter_id": eid,
+                            "brand_name": None,
+                            "route": None,
+                            "indication": None,
+                            "source": "ENCOUNTER",
+                            "source_encounter_id": eid,
+                            "source_item_key": key,
+                            "created_at": now,
+                        },
+                    },
+                    projection={"_id": 0, "id": 1},
+                    upsert=True,
+                    return_document=True,
+                )
+            except DuplicateKeyError:
+                continue  # another run of this step inserted the same entry a moment ago
+        elif mine:  # removed, or corrected into something the patient already has
+            saved = await entries.find_one_and_update(
+                this_entry,
+                {
+                    "$set": {
+                        "source_revision": item["revision"],
+                        "deleted_at": mine.get("deleted_at") or now,
+                        "updated_at": now,
+                    }
+                },
+                projection={"_id": 0, "id": 1},
+            )
+            action = "long_term_medicine_removed"
+        else:
+            continue
+        await repo.audit(action, LONG_TERM, saved["id"], {"encounter_id": eid, "item_key": key})
