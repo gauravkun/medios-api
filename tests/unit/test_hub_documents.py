@@ -138,14 +138,56 @@ def test_exact_sections_appear_only_when_there_is_something_to_print():
     assert docs.exact_sections(only_findings, "") == "\n\nNeurology findings (as recorded)\nx"
 
 
-def test_the_exact_part_follows_the_encounter():
-    old, new = "\n\nPrescription\n1. A 10 mg", "\n\nPrescription\n1. A 5 mg"
-    assert docs.replace_exact("Story." + old, old, new) == "Story." + new
-    assert docs.replace_exact("Edited story." + old + "\nBye", old, new) == "Edited story." + new + "\nBye"
-    assert docs.replace_exact("Story.", "", new) == "Story." + new  # nothing was prescribed yet
-    assert docs.replace_exact("Story." + old, old, "") == "Story."
-    edited = docs.replace_exact("Story.\n\nPrescription\n1. A 10mg", old, new)
-    assert edited == f"Story.\n\nPrescription\n1. A 10mg\n\n{docs.REPLACED_HEADING}{new}"
+RX, FINDINGS, MARK = "\n\nPrescription\n", "\n\nNeurology findings (as recorded)\n", f"\n\n{docs.REPLACED_HEADING}"
+
+
+@pytest.mark.parametrize(
+    ("content", "printed", "now", "expected"),
+    [
+        (f"Story.{RX}1. A 10 mg", f"{RX}1. A 10 mg", f"{RX}1. A 5 mg", f"Story.{RX}1. A 5 mg"),
+        (f"Mine.{RX}1. A 10 mg\nBye", f"{RX}1. A 10 mg", f"{RX}1. A 5 mg", f"Mine.{RX}1. A 5 mg\nBye"),
+        ("Story.", "", f"{RX}1. A 5 mg", f"Story.{RX}1. A 5 mg"),  # nothing was prescribed yet
+        (f"Story.{RX}1. A 10 mg", f"{RX}1. A 10 mg", "", "Story."),
+        ("Story.", f"{RX}1. A 10 mg", f"{RX}1. A 5 mg", f"Story.{RX}1. A 5 mg"),  # the doctor had taken it out
+        # Edited: it stays as the doctor left it, and the recorded one goes below, marked.
+        (f"S.{RX}1. A 10mg", f"{RX}1. A 10 mg", f"{RX}1. A 5 mg", f"S.{RX}1. A 10mg{MARK}{RX}1. A 5 mg"),
+        # Words typed after the last line belong to the old medicine and must not end up behind the new one.
+        (
+            f"S.{RX}1. A 10 mg on alternate days",
+            f"{RX}1. A 10 mg",
+            f"{RX}1. B 40 mg",
+            f"S.{RX}1. A 10 mg on alternate days{MARK}{RX}1. B 40 mg",
+        ),
+        # Edited, and nothing is recorded any more: the old medicine must not stand alone.
+        (f"S.{RX}1. A 10mg", f"{RX}1. A 10 mg", "", f"S.{RX}1. A 10mg{MARK}{RX}{docs.NOT_RECORDED}"),
+        (
+            f"S.{RX}1. A 10mg{MARK}{RX}{docs.NOT_RECORDED}",
+            f"{MARK}{RX}{docs.NOT_RECORDED}",
+            f"{RX}1. B 40 mg",
+            f"S.{RX}1. A 10mg{MARK}{RX}1. B 40 mg",
+        ),
+        # The findings were cleared after the doctor had edited them here.
+        (
+            f"S.{RX}1. A 10 mg{FINDINGS}Droop, mild",
+            f"{RX}1. A 10 mg{FINDINGS}Droop",
+            f"{RX}1. A 10 mg",
+            f"S.{RX}1. A 10 mg{FINDINGS}Droop, mild{MARK}{RX}1. A 10 mg{FINDINGS}{docs.NOT_RECORDED}",
+        ),
+    ],
+)
+def test_the_exact_part_follows_the_encounter(content, printed, now, expected):
+    text, block = docs.reprint(content, printed, now)
+    assert text == expected and (block in text)
+    assert not docs.contradicted(text, now) and docs.reprint(text, block, now) == (text, block)  # once is enough
+
+
+def test_a_printed_section_that_differs_from_the_record_is_noticed():
+    now = f"{RX}1. Insulin\n   How to take: 10 units{FINDINGS}Right facial droop."
+    for fine in ("Story." + now, f"Story.{now}\n\nSee you in a week", "Story.", f"Story.{now.split(FINDINGS)[0]}"):
+        assert not docs.contradicted(fine, now)  # as recorded, or taken out by the doctor
+    for wrong in (now.replace("10 units", "20 units"), now.replace("10 units", "10 units twice")):
+        assert docs.contradicted("Story." + wrong, now)
+    assert docs.contradicted("Story." + now, now.split(FINDINGS)[0])  # findings that are not recorded any more
 
 
 def test_missing_age_and_sex_are_said_to_be_missing():

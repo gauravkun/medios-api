@@ -132,14 +132,19 @@ async def ecg_analyze(body: EcgAnalyzeBody, user: CurrentUser):
         }
         consensus = {"passes": 0, "disagreement": False}
     parsed = cardio_data.enforce_ischemia_safety(parsed)
-    # The reading can take minutes; the encounter may have been completed or removed meanwhile.
-    await ensure_unlocked(user["user_id"], body.encounter_id)
+    # The reading can take minutes. When the encounter was completed or removed meanwhile, the study stays on the patient
+    # only: a locked encounter does not change, and a finding that may be urgent is not thrown away.
+    encounter_id: Optional[str] = body.encounter_id
+    try:
+        await ensure_unlocked(user["user_id"], encounter_id)
+    except HTTPException:
+        encounter_id = None
     eid = str(uuid.uuid4())
     study = {
         "id": eid,
         "owner_id": user["user_id"],
         "patient_id": body.patient_id,
-        "encounter_id": body.encounter_id,
+        "encounter_id": encounter_id,
         "attachment_id": body.attachment_id,
         "ai_interpretation": parsed,
         "consensus": consensus,

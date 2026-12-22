@@ -33,6 +33,8 @@ ORDINARY_WORDS = frozenset(
     """.split()
 )
 
+_ADDRESS_WORDS = frozenset("block flat floor house phase plot sector ward wing".split())
+
 # Indian scripts write vowels as marks that Python does not count as letters.
 _INDIC = "\u0900-\u0963\u0966-\u0dff"
 _LETTER = rf"(?:[^\W\d_]|[{_INDIC}])"
@@ -54,6 +56,13 @@ _LABELLED_NAME = re.compile(
     r"[^\W\d_][\w'.]*(?:[ \t]+[A-Z][\w'.]*){0,3}"
 )
 
+_RECORD_LABEL = (
+    r"\b(?:(?:MRN|UHID|ABHA|CRN)(?:\s*(?:No|Number|ID)\b\.?)?|(?:IPD?|OPD|Hosp(?:ital)?|Reg(?:istration)?|File)\s?"
+    r"(?:No|Number)\b\.?)\s*[:#-]?\s*"
+)
+# "UHID 2019-12-23-0045": removed before the dates are set aside, or only the label would be left to look at.
+_DATED_NUMBER = re.compile(rf"{_RECORD_LABEL}(?=[A-Za-z/-]{{0,10}}\d{{1,4}}[/-]\d{{1,2}}[/-]\d)[A-Za-z0-9/-]+", re.I)
+
 # Twenty thousand characters without a space, or a very long gap, would keep these patterns busy for seconds: an email
 # is only looked for at the start of a run of characters, and long gaps are shortened first.
 _GENERAL = {
@@ -62,28 +71,37 @@ _GENERAL = {
     "tax_id": re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b"),  # PAN
     **{k: v for k, v in PATTERNS.items() if k != "full_date"},
     "email": re.compile(r"(?<![A-Za-z0-9._%+-])" + PATTERNS["email"].pattern),
-    "mrn": re.compile(
-        r"\b(?:(?:MRN|UHID|ABHA|CRN)(?:\s*(?:No|Number|ID)\b\.?)?|(?:IPD?|OPD|Hosp(?:ital)?|Reg(?:istration)?|File)\s?"
-        r"(?:No|Number)\b\.?)\s*[:#-]?\s*[A-Za-z0-9/-]{3,}",
-        re.I,
-    ),
+    "mrn": re.compile(_RECORD_LABEL + r"[A-Za-z0-9/-]{3,}", re.I),
 }
 _LONG_GAP = re.compile(r"(\s)\s{8,}")
 
 
-_UNIT = re.compile(r"\s*(?:(?:ml|cc|mg|mcg|g|kg|cells|kcal|steps|mmhg|bpm)\b|/)", re.I)
-_COUNT = re.compile(r"\b(?:tlc|wbc|anc|plt|platelets?|counts?|output|intake|urine|volumes?)\b[^\d\n]{0,20}$", re.I)
+_UNIT = re.compile(
+    r"\s*(?:(?:ml|cc|mg|mcg|g|kg|cells|kcal|steps|mmhg|bpm)\b|/\s*(?:c(?:u\.?\s?)?mm|mm3|[uµμ]?l|min|day|hr?)\b)", re.I
+)
+_COUNT = re.compile(
+    r"\b(?:tlc|wbc|anc|plt|platelets?|counts?|output|intake|urine|volumes?)\b[\s:=(-]*"
+    r"(?:(?:is|was|were|of|today|trend)\b[\s:=(-]*)?$",
+    re.I,
+)
+_IDENTITY = re.compile(
+    r"\b(?:aadhaa?r|phone|mobile|mob|contact|call|tel|whatsapp)\b\.?[\s:=#-]*(?:(?:no|number|is|on|at)\b\.?[\s:=#-]*){0,2}$",
+    re.I,
+)
 
 
 def _is_readings(m: re.Match[str]) -> bool:
     """ "120 80 72 18 98", "1000-500-1000 mg" or "TLC 11200 12350": short groups, round counts, or groups with a unit or
     a count's name beside them, unlike a phone or identity number."""
     groups = re.findall(r"\d+", m.group())
+    label = m.string[max(0, m.start() - 40) : m.start()]
+    if _IDENTITY.search(label):
+        return False
     if all(len(g) <= 3 or (len(g) <= 6 and g.endswith("00")) for g in groups):
         return True
     if len(groups) < 2 or max(map(len, groups)) > 5 or re.fullmatch(r"[6-9]\d{4}\D\d{5}\s*", m.group()):
         return False  # one long number, or an Indian mobile number written as 5 + 5 digits
-    return bool(_UNIT.match(m.string, m.end()) or _COUNT.search(m.string[max(0, m.start() - 40) : m.start()]))
+    return bool(_UNIT.match(m.string, m.end()) or _COUNT.search(label))
 
 
 # The guard only has to notice an identifier, so its patterns are broad. Here a match is deleted: these are kept.
@@ -141,8 +159,9 @@ def _record_values(patient: dict) -> List[str]:
     parts = [p.strip() for p in re.split(r"[,;\n]+", address)]
     parts += [re.sub(r"[\s-]*\d{3}\s?\d{3}$", "", p) for p in parts]  # "Pune 411001" also as "Pune"
     for v in [address, *parts, _field(patient, "email"), _field(patient, "emergency_contact")]:
-        words = re.findall(rf"{_LETTER}+", v.lower())
-        if len(v) >= 4 and words and not set(words) <= ORDINARY_WORDS:
+        # "B-12" or "Block C" alone identifies nobody, and is also a vitamin or a grade of heart block.
+        words = {w for w in re.findall(rf"{_LETTER}+", v.lower()) if len(w) > 1 or not w.isascii()}
+        if len(v) >= 4 and words - ORDINARY_WORDS - _ADDRESS_WORDS:
             out.append(_phrase(v))
     out += [rf"{a}\s?{b}" for a, b in re.findall(r"\b(\d{3})\s?(\d{3})\b", address)]  # PIN code
     birth = _field(patient, "date_of_birth")[:10]
@@ -151,8 +170,11 @@ def _record_values(patient: dict) -> List[str]:
     if parts_of := re.fullmatch(r"(\d{4})-(\d\d)-(\d\d)", birth):  # the record's format; notes are written day first
         year, month, day = parts_of.group(1), int(parts_of.group(2)), int(parts_of.group(3))
         if 1 <= month <= 12:
-            out.append(rf"0?{day}[/. -]0?{month}[/. -](?:{year}|{year[2:]})")
-            out.append(rf"0?{day}(?:st|nd|rd|th)?[\s-]+{_MONTHS[month - 1]}[a-z]*[\s,-]+{year}")
+            name, either = rf"{_MONTHS[month - 1]}[a-z]*", rf"(?:{year}|{year[2:]})"
+            out.append(rf"0?{day}[/. -]0?{month}[/. -]{either}")
+            out.append(rf"{year}[/.]0?{month}[/.]0?{day}")
+            out.append(rf"0?{day}(?:st|nd|rd|th)?[\s-]+(?:of\s+)?{name}[\s,.-]+{either}")
+            out.append(rf"{name}[\s.-]+0?{day}(?:st|nd|rd|th)?[\s,-]+{either}")
     return out
 
 
@@ -189,9 +211,20 @@ def redact(text: str, patient: Optional[Dict[str, Any]]) -> str:
         text = _delete_any(_record_values(patient) + _phones(patient), _NOT_IN_CODE, text)
         text = _remove_names(text, patient)
     text = _LABELLED_NAME.sub(rf"\1{REMOVED}", text)
+    text = _delete(_DATED_NUMBER, text)
     between = _DATE.split(text)  # every second part is a date
     for i in range(0, len(between), 2):
         for kind, rx in _GENERAL.items():
             between[i] = _delete(rx, between[i], _CLINICAL.get(kind, lambda m: False))
     text = "".join(between)
     return re.sub(rf"{re.escape(REMOVED)}(?:[ \t]+{re.escape(REMOVED)})+", REMOVED, text)
+
+
+def redact_all(value: Any, patient: Optional[Dict[str, Any]]) -> Any:
+    """Every text inside lists and dicts. Before json.dumps, never after: there a line break is written as the letters
+    backslash and n, which hides the start of the next word."""
+    if isinstance(value, dict):
+        return {k: redact_all(v, patient) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_all(v, patient) for v in value]
+    return redact(value, patient) if isinstance(value, str) else value

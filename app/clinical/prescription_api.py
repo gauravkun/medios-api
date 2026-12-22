@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.data.instruction_bundles import BUNDLES
 
-from . import addenda, hub_documents
+from . import addenda
 from . import prescription as rx
 from . import schema as S
 from .access import AccessDenied, ClinicalRepo
@@ -85,17 +85,6 @@ def _current(items: List[dict], item_key: str, expected_revision: int) -> dict:
     return cur
 
 
-async def _settle(repo: ClinicalRepo, eid: str) -> dict:
-    """After a save. One that started before the lock may land just after it (ADR-027): the prescription document and
-    the long-term list are then made again. Before the lock, AI drafts that print the prescription follow it."""
-    enc = await get_enc(repo, eid)
-    if is_locked(enc):
-        await addenda.run_after_lock_again(repo, enc)
-    elif not enc.get("open_addendum_id"):  # an addendum changes documents when it is finalised
-        await hub_documents.refresh_ai_documents(repo, enc, None)
-    return enc
-
-
 def build_prescription_router(db: Any, get_current_user: Callable, is_admin: Callable) -> APIRouter:
     r = APIRouter(prefix="/clinical", tags=["clinical-encounters"])
     repo_dep = make_repo_dep(db, get_current_user, is_admin)
@@ -142,7 +131,7 @@ def build_prescription_router(db: Any, get_current_user: Callable, is_admin: Cal
             await rx.add_revision(repo, enc, key, None, {**m, "status": "active"})
         await repo.audit("prescription_items_added", S.CLINICAL_ENCOUNTERS, eid, {"item_keys": keys})
         await touch(repo, enc, history=False)
-        await _settle(repo, eid)
+        await addenda.settle(repo, eid)
         return {"items": await rx.active_items(repo, eid)}
 
     @r.put("/encounters/{eid}/prescription/items/{item_key}")
@@ -169,7 +158,7 @@ def build_prescription_router(db: Any, get_current_user: Callable, is_admin: Cal
             eid,
             {"item_key": item_key, "revision": saved["revision"]},
         )
-        await _settle(repo, eid)
+        await addenda.settle(repo, eid)
         return saved
 
     @r.post("/encounters/{eid}/prescription/items/{item_key}/remove")
@@ -186,8 +175,9 @@ def build_prescription_router(db: Any, get_current_user: Callable, is_admin: Cal
         now = await get_enc(repo, eid)
         if is_locked(now) and rx.missing(now, await rx.active_items(repo, eid)):
             # Completed in the same moment, and this was its only medicine: a completed encounter keeps its prescription.
-            await rx.add_revision(repo, now, item_key, saved, {**data, "status": "active"})
-            await _settle(repo, eid)
+            # `enc` and not `now`: finalising closed the addendum, and its log must show both steps.
+            await rx.add_revision(repo, enc, item_key, saved, {**data, "status": "active"})
+            await addenda.settle(repo, eid)
             editable(now)  # answers "completed, start an addendum"
         await repo.audit(
             "prescription_item_removed",
@@ -195,7 +185,7 @@ def build_prescription_router(db: Any, get_current_user: Callable, is_admin: Cal
             eid,
             {"item_key": item_key, "revision": saved["revision"]},
         )
-        await _settle(repo, eid)
+        await addenda.settle(repo, eid)
         return saved
 
     @r.put("/encounters/{eid}/prescription/plan")
@@ -223,7 +213,7 @@ def build_prescription_router(db: Any, get_current_user: Callable, is_admin: Cal
             {"no_medicines": body.no_medicines, "instructions": len(body.general_instructions)},
         )
         await touch(repo, enc, history=False)
-        await _settle(repo, eid)
+        await addenda.settle(repo, eid)
         return rx.plan_of(enc, items)
 
     return r

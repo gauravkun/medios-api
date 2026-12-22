@@ -199,6 +199,9 @@ def diff_snapshots(before: dict, after: dict) -> List[dict]:
         else:
             out += _diff_map("ecg", eb[sid], study, ECG_LABELS, ECG_LABELS)
 
+    known = before.get("files") or {}
+    out += [_change("file", "File", None, name) for fid, name in (after.get("files") or {}).items() if fid not in known]
+
     db_, da = before.get("documents") or {}, after.get("documents") or {}
     for did, d in da.items():
         old = db_.get(did)

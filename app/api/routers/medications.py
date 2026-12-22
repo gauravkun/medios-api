@@ -17,7 +17,7 @@ from app.schemas.request_bodies import ConfirmMedsBody, ExtractBody
 from app.schemas.request_models import MedicationItem
 from app.services.ai import parse_json
 from app.services.audit import log_audit
-from app.services.encounter_lock import ensure_unlocked
+from app.services.encounter_lock import ensure_unlocked, hub_encounter
 from app.services.pages import load_pages
 from app.services.usage import check_and_increment_usage
 from app.services.vision import read_pages, reader_for
@@ -105,6 +105,8 @@ async def confirm_medications(body: ConfirmMedsBody, user: CurrentUser):
     if not await db.patients.find_one({"id": body.patient_id, "owner_id": user["user_id"]}, {"_id": 1}):
         raise HTTPException(status_code=404, detail="Patient not found")
     await ensure_unlocked(user["user_id"], body.encounter_id)
+    if await hub_encounter(user["user_id"], body.encounter_id):
+        raise HTTPException(status_code=409, detail="Add medicines on the prescription of this encounter")
     saved = []
     for m in body.medications:
         rec = {

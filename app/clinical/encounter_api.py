@@ -46,7 +46,7 @@ from .encounter_facts import (
     structured_summary,
 )
 from .engines import HistoryAndChecklistEngine
-from .redact import redact
+from .redact import redact_all
 
 STATES = Literal["positive", "negative", "unknown", "not_assessed", "not_applicable", "unable_to_obtain"]
 RESP_SOURCES = Literal["patient_reported", "carer_reported", "clinician_observed", "record_reviewed", "other"]
@@ -889,8 +889,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
                 patient = await repo.db.patients.find_one(
                     {"id": enc.get("patient_id"), "owner_id": repo.uid}, {"_id": 0}
                 )
-                # ensure_ascii would hide names in Indian scripts from the redaction
-                text = redact(json.dumps(facts, default=str, ensure_ascii=False), patient)
+                text = json.dumps(redact_all(facts, patient), default=str, ensure_ascii=False)
                 ai_text = (await ai_generate(HPI_SYSTEM, "FACTS:\n" + text)).strip()
                 flags = ai_flags(ai_text, st)
             except Exception:

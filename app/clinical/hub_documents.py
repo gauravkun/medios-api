@@ -2,14 +2,15 @@
 
 The prescription is built from the medicine list and kept in step by the lock; no AI is involved. The full history and
 the discharge summary are AI drafts: the model sees redacted facts only, and what must stay exact (the prescription,
-the neurology findings and the engine's results) is added after its text. That part is also kept as `exact`, so it can
-be replaced when the encounter changes before it is locked.
+the neurology findings and the engine's results) is added after its text. That part is also kept as `exact` (and as
+`printed`, with its marks), so it can be replaced when the encounter changes before it is locked.
 """
 
 from __future__ import annotations
 
+import re
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from pymongo.errors import DuplicateKeyError
 
@@ -34,7 +35,9 @@ MEDICINE_FIELDS = (
 )
 NO_MEDICINES = "No medicines prescribed."
 NEURO_HEADING = "Neurology engine (decision support, not a diagnosis)"
+EXACT_HEADINGS = ("Prescription", "Neurology findings (as recorded)", NEURO_HEADING)
 REPLACED_HEADING = "Recorded in the encounter (replaces the same sections above)"
+NOT_RECORDED = "Nothing recorded."
 
 HUB_SYSTEM = HOPI_SYSTEM + (
     " ADDITIONAL RULES: (5) Only an item answered 'No', 'None' or 'absent' may be written as absent. An item answered "
@@ -286,12 +289,8 @@ async def heart_facts(repo: ClinicalRepo, enc: dict) -> List[str]:
 def exact_sections(st: dict, rx: str) -> str:
     """What is printed word for word after the model's text, so that the model cannot change or skip it."""
     neurology = st["neurology"] or {}
-    sections = {
-        "Prescription": rx,
-        "Neurology findings (as recorded)": neurology.get("findings"),
-        NEURO_HEADING: "\n".join(neuro.support_lines(neurology.get("support"))),
-    }
-    return "".join(f"\n\n{title}\n{text}" for title, text in sections.items() if text)
+    texts = (rx, neurology.get("findings"), "\n".join(neuro.support_lines(neurology.get("support"))))
+    return "".join(f"\n\n{title}\n{text}" for title, text in zip(EXACT_HEADINGS, texts, strict=True) if text)
 
 
 async def discharge_prescription(repo: ClinicalRepo, enc: dict) -> str:
@@ -305,15 +304,37 @@ async def exact_text(repo: ClinicalRepo, enc: dict, doc_type: str) -> str:
     return exact_sections({"neurology": neuro.facts(await neuro.latest(repo, enc["id"]))}, rx)
 
 
-def replace_exact(content: str, old: str, new: str) -> str:
-    """The doctor may have edited the text around the exact part, or the part itself. An edited part is left as it is
-    and the current one is added below it: contradicting text must never stand alone."""
-    at = content.rfind(old) if old else -1
-    if at >= 0:
-        return content[:at] + new + content[at + len(old) :]
-    if not new:
-        return content
-    return content.rstrip() + (f"\n\n{REPLACED_HEADING}" if old else "") + new
+def _sections(exact: str) -> Dict[str, str]:
+    parts = re.split(rf"\n\n({'|'.join(map(re.escape, EXACT_HEADINGS))})\n", exact)
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
+
+
+def _headings(content: str) -> List[str]:
+    return [h for h in EXACT_HEADINGS if f"\n{h}\n" in f"\n{content}\n"]
+
+
+def contradicted(content: str, exact: str) -> bool:
+    """A section is printed, but not as it is recorded: edited by hand, or an older text saved from a second device.
+    A section that the doctor took out is not printed, and stays out."""
+    recorded = _sections(exact)
+    return any(f"\n{h}\n{recorded.get(h, NOT_RECORDED)}\n" not in f"\n{content}\n" for h in _headings(content))
+
+
+def reprint(content: str, printed: str, exact: str) -> Tuple[str, str]:
+    """The text with the current exact part, and that part as it was printed. `printed` is what was put in last time.
+    When the doctor edited it, it stays as it is and the current one goes below, marked: contradicting text must never
+    stand alone, and words typed behind the last medicine must not end up behind another one."""
+    at = content.rfind(printed) if printed else -1
+    after = content[at + len(printed) :]
+    if at >= 0 and after[:1] in ("", "\n"):
+        before = content[:at]
+    else:
+        before, after = content.rstrip(), ""
+    edited = _headings(before + after)
+    if edited:
+        gone = [h for h in edited if h not in _sections(exact)]
+        exact = f"\n\n{REPLACED_HEADING}{exact}" + "".join(f"\n\n{h}\n{NOT_RECORDED}" for h in gone)
+    return before + exact + after, exact
 
 
 async def refresh_ai_documents(repo: ClinicalRepo, enc: dict, addendum: Optional[dict]) -> None:
@@ -326,11 +347,11 @@ async def refresh_ai_documents(repo: ClinicalRepo, enc: dict, addendum: Optional
             if not doc:
                 break
             exact = await exact_text(repo, enc, doc["type"])
-            if exact == doc["exact"]:
+            if exact == doc["exact"] and not contradicted(doc["content"], exact):
                 break
             version = doc["version"] + 1
-            content = replace_exact(doc["content"], doc["exact"], exact)
-            changes = {"content": content, "exact": exact, "version": version, "updated_at": iso()}
+            content, printed = reprint(doc["content"], doc.get("printed", doc["exact"]), exact)
+            changes = {"content": content, "exact": exact, "printed": printed, "version": version, "updated_at": iso()}
             if addendum:
                 others = [a for a in doc["amendments"] if a["addendum_id"] != addendum["id"]]
                 changes["amendments"] = [*others, _amendment(repo, addendum, version)]

@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException
 from hub_helpers import NEURO_RESULTS, doctors, mdb
 from pymongo import AsyncMongoClient
 
-from app.clinical import hub_documents, hub_documents_api
+from app.clinical import hub_documents, hub_documents_api, neuro_api
 from app.clinical.access import ClinicalRepo
 from app.clinical.encounter_api import build_router
 
@@ -468,10 +468,53 @@ def test_a_discharge_summary_follows_the_prescription_and_the_findings(full, dra
     assert [a["addendum_id"] for a in doc["amendments"]] == [aid]
 
 
+def test_a_summary_with_an_older_dose_gets_the_recorded_one_when_it_is_locked(full, draft):
+    """The summary can be open on a second device: its next save brings the text from before the change back."""
+    d, eid, e = full["doc"], full["eid"], full["e"]
+    (item,) = d.ok("GET", f"{e}/prescription")["items"]
+    did = draft(d, eid, FakeModel("SUMMARY"), "discharge_summary").json()["id"]
+    before = d.ok("GET", f"/documents/{did}")["content"]
+    body = {k: item[k] for k in ("generic_name", "source")} | {"strength": "150 mg", "expected_revision": 1}
+    d.ok("PUT", f"{e}/prescription/items/{item['item_key']}", json=body)
+    d.ok("PATCH", f"/documents/{did}", json={"content": before})
+    d.complete(eid)
+    doc = d.ok("GET", f"/documents/{did}")
+    assert doc["content"].startswith(before) and "Recorded in the encounter (replaces" in doc["content"]
+    assert "Aspirin 150 mg" in doc["content"].split("Recorded in the encounter")[1]
+
+    a = addendum(d, e)  # that leaves it alone
+    d.ok("POST", f"{e}/addenda/{a}/finalise")
+    assert d.ok("GET", f"/documents/{did}")["content"] == doc["content"]
+
+
+def test_findings_saved_while_completing_are_in_the_locked_summary(full, draft, monkeypatch):
+    d, eid, e = full["doc"], full["eid"], full["e"]
+    did = draft(d, eid, FakeModel("SUMMARY"), "discharge_summary").json()["id"]
+    insert, completed = ClinicalRepo.insert, []
+
+    async def late(repo, coll, row):
+        if coll == "encounter_observations" and not completed:
+            completed.append(d.complete(eid))  # after the save has checked the lock
+        return await insert(repo, coll, row)
+
+    monkeypatch.setattr(ClinicalRepo, "insert", late)
+
+    async def save():
+        async with database() as db:
+            app = FastAPI()
+            app.include_router(neuro_api.build_neuro_router(db, lambda: {"user_id": d.uid}, lambda u: False))
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                return await client.put(f"{e}/neuro", json={"case_text": "Left arm drift."})
+
+    assert asyncio.run(save()).status_code == 200 and completed
+    assert "Left arm drift." in d.ok("GET", f"/documents/{did}")["content"]
+
+
 def test_the_history_summary_sends_no_identifiers(people):
     d, model = people[0], FakeModel("Weak since 20/12/2026.")
     pid = d.patient(first_name="Sita", last_name="Verma", phone="98765 01234")
-    eid = d.encounter(pid, [{"free_text": "Vermaji (सीता, 98765 01234) is weak since 20/12/2026"}])
+    eid = d.encounter(pid, [{"free_text": "Vermaji (सीता, 98765 01234) is weak since 20/12/2026\nVerma: MRN 5512"}])
 
     async def go():
         async with database() as db:
@@ -485,7 +528,7 @@ def test_the_history_summary_sends_no_identifiers(people):
     assert asyncio.run(go()).status_code == 201
     ((_, prompt),) = model.calls
     assert "is weak since 20/12/2026" in prompt
-    for secret in ("Verma", "98765", "सीता", "\\u0938"):
+    for secret in ("Verma", "98765", "5512", "सीता", "\\u0938"):
         assert secret not in prompt
 
     model.during = lambda: (d.no_medicines(eid), d.complete(eid))  # completed while the model was writing

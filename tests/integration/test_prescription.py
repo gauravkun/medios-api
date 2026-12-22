@@ -361,6 +361,8 @@ def test_a_medicine_removed_while_completing_undoes_the_lock(visit, monkeypatch,
     real = encounter_hooks.BEFORE_LOCK[0]
 
     async def check(repo, enc):
+        if calls:
+            visit.doc.ok("GET", visit.e)  # opened before the lock is confirmed
         await real(repo, enc)
         if not calls:
             calls.append(visit.remove(item))  # lands between the check and the lock
@@ -376,18 +378,23 @@ def test_a_medicine_removed_while_completing_undoes_the_lock(visit, monkeypatch,
     hub = visit.doc.ok("GET", visit.e)
     assert hub["locked"] is False and (hub["open_addendum"] or {}).get("id") == aid
     assert mdb.documents.count_documents({"encounter_id": visit.eid, "content": "No medicines prescribed."}) == 0
+    steps = [h["status"] for h in mdb.clinical_encounters.find_one({"id": visit.eid})["status_history"]]
+    assert steps[-1] == "in_progress" and steps.count("completed") == (1 if addendum else 0)  # or it cannot be removed
     visit.add(AMLODIPINE)  # and it can be completed properly afterwards
     visit.finalise(aid) if aid else visit.complete()
 
 
-@pytest.mark.parametrize("only_medicine", [True, False])
-def test_a_removal_that_lands_after_the_lock(visit, monkeypatch, only_medicine):
+@pytest.mark.parametrize(("only_medicine", "addendum"), [(True, False), (False, False), (True, True)])
+def test_a_removal_that_lands_after_the_lock(visit, monkeypatch, only_medicine, addendum):
     visit.add(METFORMIN, *([] if only_medicine else [AMLODIPINE]))
+    if addendum:
+        visit.complete()
+        aid = visit.reopen()
     item, real, calls = visit.get()["items"][0], rx.add_revision, []
 
     async def late(*args):
         if not calls:
-            calls.append(visit.complete())
+            calls.append(visit.finalise(aid) if addendum else visit.complete())
         return await real(*args)
 
     monkeypatch.setattr(rx, "add_revision", late)
@@ -403,6 +410,9 @@ def test_a_removal_that_lands_after_the_lock(visit, monkeypatch, only_medicine):
     assert [name for name, _ in visit.long_term()] == [left]
     doc = visit.doc.ok("GET", f"/documents/{now['document']['id']}")
     assert [m["generic_name"] for m in doc["medications"]] == [left]
+    if addendum:  # the log must not end with the medicine removed, because it is still prescribed
+        log = visit.doc.ok("GET", f"{visit.e}/addenda/{aid}")["changes"]
+        assert [c["action"] for c in log if c["kind"] == "prescription"] == ["removed", "added"]
 
 
 def test_the_sync_step_can_run_many_times_at_once(people):
@@ -479,6 +489,22 @@ def test_a_correction_never_takes_away_a_medicine_another_visit_still_prescribes
     assert visit.long_term() == [("Amlodipine", "5 mg"), ("Metformin", "1 g"), ("Metformin", "500 mg")]
     kept = mdb.patient_medications.find_one({"patient_id": visit.pid, "strength": "5 mg", "deleted_at": None})
     assert kept["source_encounter_id"] == later.eid
+
+
+def test_two_visits_whose_medicines_were_mixed_up_can_be_corrected(visit):
+    """Both are reopened at once. What the other visit issued counts, not its unfinished edits."""
+    visit.add(METFORMIN)
+    visit.complete()
+    other = Visit(visit.doc, visit.pid)
+    other.add(AMLODIPINE)
+    other.complete()
+    first, second = visit.reopen(), other.reopen()
+    visit.edit(visit.get()["items"][0], **{"time_of_day": [], **AMLODIPINE})
+    other.edit(other.get()["items"][0], **METFORMIN)
+    other.finalise(second)
+    assert ("Metformin", "500 mg") in visit.long_term()
+    visit.finalise(first)
+    assert visit.long_term() == [("Amlodipine", "5 mg"), ("Metformin", "500 mg")]
 
 
 def test_two_doses_can_be_swapped_in_one_addendum(visit):

@@ -138,9 +138,11 @@ def missing(enc: dict, active: List[dict]) -> Optional[str]:
 
 
 # ---------------- reading ----------------
-async def latest_items(repo: ClinicalRepo, eid: str) -> List[dict]:
-    """Latest revision of every medicine, removed ones included, in the order they were first added."""
-    rows = await repo.find(S.ENCOUNTER_PRESCRIPTION_ITEMS, {"encounter_id": eid}, 5000, sort=[("revision", 1)])
+async def latest_items(repo: ClinicalRepo, eid: str, without_addendum: Optional[str] = None) -> List[dict]:
+    """Latest revision of every medicine, removed ones included, in the order they were first added.
+    `without_addendum`: as it was before that addendum."""
+    query = {"encounter_id": eid, **({"addendum_id": {"$ne": without_addendum}} if without_addendum else {})}
+    rows = await repo.find(S.ENCOUNTER_PRESCRIPTION_ITEMS, query, 5000, sort=[("revision", 1)])
     first: Dict[str, str] = {}
     last: Dict[str, dict] = {}
     for r in rows:
@@ -236,8 +238,8 @@ async def _save_entry(repo: ClinicalRepo, pid: str, eid: str, item: dict) -> Non
 
 
 async def _prescribed_elsewhere(repo: ClinicalRepo, pid: str, eid: str) -> Dict[Identity, Tuple[str, dict]]:
-    """Medicines on the patient's other completed encounters, newest encounter first. One with an open addendum counts:
-    its prescription was issued."""
+    """Medicines on the patient's other completed encounters, newest encounter first. One with an open addendum counts
+    with the prescription it issued, not with its unfinished edits."""
     others = await repo.find(
         S.CLINICAL_ENCOUNTERS,
         {
@@ -251,8 +253,9 @@ async def _prescribed_elsewhere(repo: ClinicalRepo, pid: str, eid: str) -> Dict[
     )
     found: Dict[Identity, Tuple[str, dict]] = {}
     for other in others:
-        for item in await active_items(repo, other["id"]):
-            found.setdefault(identity(item), (other["id"], item))
+        for item in await latest_items(repo, other["id"], without_addendum=other.get("open_addendum_id")):
+            if item["status"] == "active":
+                found.setdefault(identity(item), (other["id"], item))
     return found
 
 

@@ -7,7 +7,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, Depends, HTTPException
 from pymongo.errors import DuplicateKeyError
 
-from . import neuro
+from . import addenda, neuro
 from . import schema as S
 from .access import ClinicalRepo
 from .encounter_common import editable, get_enc, guard, make_repo_dep, stamp, touch
@@ -63,6 +63,7 @@ def build_neuro_router(db: Any, get_current_user: Callable, is_admin: Callable) 
             "neuro_case_saved", S.ENCOUNTER_OBSERVATIONS, saved["id"], {"encounter_id": eid, "revision": rev + 1}
         )
         await touch(repo, enc, history=False)
+        await addenda.settle(repo, eid)
         return saved
 
     return r

@@ -5,7 +5,7 @@ import time
 import pytest
 
 from app.clinical.phi_guard import scan_text
-from app.clinical.redact import REMOVED, redact
+from app.clinical.redact import REMOVED, redact, redact_all
 
 pytestmark = pytest.mark.unit
 
@@ -69,15 +69,44 @@ def named(first: str, last: str, **extra) -> dict:
         "ABHA 91123456782345",
         "synthi.verm@abdm",
         "PAN ABCDE5678F",
+        "Aadhaar 2345 6789 0123 / PAN ABCDE5678F",
+        "Aadhaar no. 2345 6789 0123/mobile given",
+        "platelet donor 9812 345 678",
+        "urine lab phone 0141 234 5678",
+        "wife 9812 345 678 / husband",
+        "UHID 2019-12-23-0045",
+        "IP No 12-05-2023-0045",
+        "UHID 23-12-2019-445",
+        "May 3, 1974 on the old card",
+        "May 3 1974 on the old card",
+        "3-May-74 on the old card",
+        "3rd of May 1974 on the old card",
+        "1974/05/03 on the old card",
     ],
 )
 def test_identifiers_are_removed(text):
     out = redact(text, PATIENT)
     assert REMOVED in out
     low = out.lower()
-    for secret in ("synthia", "testcase", "verma", "000123", "99812", "00042", "98765", "43210", "@", "lotus", "raju"):
+    for secret in (
+        "6789",
+        "0123",
+        "9812",
+        "0141",
+        "synthia",
+        "testcase",
+        "verma",
+        "000123",
+        "99812",
+        "00042",
+        "98765",
+        "43210",
+        "@",
+        "lotus",
+        "raju",
+    ):
         assert secret not in low
-    for secret in ("kothrud", "pune", "411", "1974", "5678", "2345", "synthi", "verm"):
+    for secret in ("kothrud", "pune", "411", "1974", "5678", "2345", "synthi", "verm", "0045", "445"):
         assert secret not in low
     assert scan_text(out) == []
 
@@ -99,6 +128,10 @@ def test_identifiers_are_removed(text):
         "Urine output 1450 1320 1500 ml",
         "TLC 11200 12350 10480",
         "platelets 45210 52340",
+        "platelet count: 45210 52340 / cumm",
+        "Urine output 2450 1320 1500 ml",
+        "TLC was 11210 12350/uL",
+        "BP in contact with TB ward 120 80 72 18 98",
         "admitted to hospital no fever",
         "vitamin B12, HbA1c 7.2, T12 fracture, L4-L5 disc",
         "Pt: denies chest pain",  # deleting "denies" would invert the finding
@@ -148,6 +181,28 @@ def test_a_name_that_is_also_a_clinical_word(patient, text, expected):
 
 def test_a_phone_number_after_a_date_goes_and_the_date_stays():
     assert redact("LMP 20-12-2026 91234 56789", PATIENT) == "LMP 20-12-2026 [removed]"
+
+
+def test_a_house_number_is_not_a_vitamin():
+    p = named("Rahul", "Verma", address="B-12, Green Park, Block C, New Delhi 110016")
+    text = "Vitamin B-12 deficiency on treatment, B-12 420 pg/ml, heart block C"
+    assert redact(text, p) == text
+    assert redact("lives at B-12, Green Park, Block C, New Delhi", p).count("Green") == 0
+
+
+def test_every_text_of_a_record_is_redacted_on_its_own():
+    """As JSON a line break is the letters backslash and n, which would hide the start of the next word."""
+    facts = {
+        "notes": ["Fever\nSynthia was seen\nMRN: 55512\nDOB: 03/05/1974", {"value": "a\tVerma"}],
+        "n": 3,
+        "x": None,
+    }
+    out = redact_all(facts, PATIENT)
+    assert out == {
+        "notes": [f"Fever\n{REMOVED} was seen\n{REMOVED}\n{REMOVED}", {"value": f"a\t{REMOVED}"}],
+        "n": 3,
+        "x": None,
+    }
 
 
 def test_a_short_record_number_of_digits_only():

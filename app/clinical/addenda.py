@@ -13,10 +13,10 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
-from . import encounter_hooks
+from . import encounter_hooks, hub_documents
 from . import schema as S
 from .access import AccessDenied, ClinicalRepo
-from .encounter_common import LOCKED_STATUSES, is_locked, iso
+from .encounter_common import LOCKED_STATUSES, get_enc, is_locked, iso
 
 logger = logging.getLogger("medios")
 
@@ -103,12 +103,14 @@ async def take_snapshot(repo: ClinicalRepo, enc: dict) -> dict:
         row = await repo.db.encounters.find_one({"id": enc["legacy_encounter_id"], "owner_id": repo.uid}, {"_id": 0})
         legacy = {k: row.get(k) for k in LEGACY_FIELDS} if row else None
     ecgs = await repo.db.ecg_studies.find(linked, {"_id": 0, "id": 1, **dict.fromkeys(ECG_FIELDS, 1)}).to_list(500)
+    files = await repo.db.attachments.find(linked, {"_id": 0, "id": 1, "filename": 1}).to_list(500)
     docs = await repo.db.documents.find(
         linked, {"_id": 0, "id": 1, "title": 1, "type": 1, "content": 1, "version": 1}
     ).to_list(500)
     return {
         "encounter": {k: enc.get(k) for k in ENCOUNTER_FIELDS},
         "legacy": legacy,
+        "files": {f["id"]: f.get("filename") or "File" for f in files},
         "ecg": {e["id"]: {k: e.get(k) for k in ECG_FIELDS} for e in ecgs},
         "documents": {d["id"]: {k: d.get(k) for k in ("title", "type", "content", "version")} for d in docs},
     }
@@ -134,16 +136,26 @@ async def _run_after_lock(repo: ClinicalRepo, enc: dict, addendum: Optional[dict
 async def retry_after_lock(repo: ClinicalRepo, enc: dict) -> dict:
     if not (enc.get("after_lock_pending") and is_locked(enc)):
         return enc
+    try:
+        await _check_before_lock(repo, enc)
+    except HTTPException:
+        return enc  # not confirmed: the lock is about to be taken back, or the medicine to be put back
     finalised = [a for a in enc.get("addenda") or [] if a.get("finalised_at")]
     return await _run_after_lock(repo, enc, finalised[-1] if finalised else None)
 
 
-async def run_after_lock_again(repo: ClinicalRepo, enc: dict) -> dict:
-    """For a save that landed just after the lock."""
-    marked = await repo.update_if(
-        S.CLINICAL_ENCOUNTERS, enc["id"], {"status": enc["status"]}, {"after_lock_pending": True}
-    )
-    return await retry_after_lock(repo, marked) if marked else enc
+async def settle(repo: ClinicalRepo, eid: str) -> None:
+    """After a save that documents print (prescription, neurology). One that started before the lock may land just
+    after it: the after-lock steps then run again. Before the lock, AI drafts follow the save."""
+    enc = await get_enc(repo, eid)
+    if is_locked(enc):
+        marked = await repo.update_if(
+            S.CLINICAL_ENCOUNTERS, eid, {"status": enc["status"]}, {"after_lock_pending": True}
+        )
+        if marked:
+            await retry_after_lock(repo, marked)
+    elif not enc.get("open_addendum_id"):  # an addendum changes documents when it is finalised
+        await hub_documents.refresh_ai_documents(repo, enc, None)
 
 
 async def _legacy_complete(repo: ClinicalRepo, enc: dict) -> None:
@@ -175,18 +187,14 @@ async def _confirm_lock(repo: ClinicalRepo, fresh: dict, undo: Dict[str, Any], a
                 "after_lock_pending": True,
                 **({"addenda.id": aid} if aid else {}),
             },
-            {**undo, "after_lock_pending": False},
-            push={
-                "status_history": {
-                    "status": undo["status"],
-                    "at": iso(),
-                    "by": repo.actor_id,
-                    "reason": "completion undone: the prescription changed at the same moment",
-                }
-            },
+            # Without the entry of this lock: an encounter that was never completed can still be removed (ADR-031).
+            {**undo, "after_lock_pending": False, "status_history": fresh["status_history"][:-1]},
         )
         if not back:
             raise HTTPException(409, "The encounter changed elsewhere; reload first") from refused
+        await repo.audit(
+            "encounter_lock_undone", S.CLINICAL_ENCOUNTERS, fresh["id"], {"from": fresh["status"], "to": back["status"]}
+        )
         raise
 
 

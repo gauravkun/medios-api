@@ -120,16 +120,18 @@ def test_lab_report_draft(api):
     assert "Hb" not in str(api.audit.rows)
 
 
-def test_an_ecg_read_while_the_encounter_was_completed_is_not_saved(api, monkeypatch):
+@pytest.mark.parametrize("status", [409, 404])
+def test_an_ecg_read_while_the_encounter_was_completed_or_removed_stays_on_the_patient(api, monkeypatch, status):
     async def locked_once_read(uid, eid, **kw):
         if api.calls:
-            raise HTTPException(409, "Encounter is completed")
+            raise HTTPException(status, "Encounter is completed or gone")
 
     monkeypatch.setattr(ecg, "ensure_unlocked", locked_once_read)
-    api.answers = {1: {"rhythm": "Sinus rhythm"}}
+    api.answers = {1: {"rhythm": "Sinus rhythm", "ischemia": {"st_elevation_leads": ["II", "III", "aVF"]}}}
     body = {"attachment_id": "mine", "patient_id": "p", "encounter_id": "e"}
-    assert api.post("/ecg/analyze", json=body).status_code == 409
-    assert api.calls == 3 and api.studies.rows == []
+    study = api.post("/ecg/analyze", json=body).json()
+    assert study["encounter_id"] is None and study["ai_interpretation"]["urgent_flags"]  # an urgent one is never lost
+    assert [(r["id"], r["patient_id"]) for r in api.studies.rows] == [(study["id"], "p")]
 
 
 def test_ecg_uses_its_own_provider_for_all_three_passes(api, monkeypatch):

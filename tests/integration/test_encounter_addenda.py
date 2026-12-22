@@ -154,12 +154,18 @@ def test_nothing_saved_in_an_addendum_is_missing_from_its_log(locked):
     aid = start(d, locked["eid"])["id"]
     d.ok("PUT", f"{e}/pulse-bp", json={"data": {**pulse, "pulse_rate": 128}, "note_text": "Regular"})  # same note
     d.ok("PUT", f"{e}/neuro", json={**neuro, "exam_done": ["Plantar reflex"]})
+    where = f"patient_id={locked['pid']}&encounter_id={locked['eid']}"
+    d.ok("POST", f"/upload?{where}", files={"file": ("old prescription.png", b"x")})
+    body = {"patient_id": locked["pid"], "encounter_id": locked["eid"], "medications": []}
+    refused = d.call("POST", "/medications/confirm", json=body)  # it would not be part of the prescription
+    assert refused.status_code == 409 and "prescription" in refused.json()["detail"]
     d.ok("POST", f"{e}/addenda/{aid}/finalise")
     log = {c["label"]: c for c in d.ok("GET", f"{e}/addenda/{aid}")["changes"]}
     change = log["Pulse & blood pressure examination"]
     assert "Pulse rate: 72 /min" in change["from"] and "Pulse rate: 128 /min" in change["to"]
     change = log["Neurology findings"]
     assert "Fundoscopy" in change["from"] and "Plantar reflex" in change["to"]
+    assert log["File"]["to"] == "old prescription.png" and log["File"]["by"] == d.uid
 
 
 def test_a_patient_linked_in_an_addendum_is_in_the_log(people):
