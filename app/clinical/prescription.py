@@ -21,6 +21,7 @@ from .encounter_common import LOCKED_STATUSES, Strict, iso, stamp
 LONG_TERM = "patient_medications"
 TIMES = ("morning", "afternoon", "evening", "night")
 MEDICINE_TEXT = ("generic_name", "strength", "frequency", "duration", "time_of_day", "instructions")
+Identity = Tuple[str, str, str]
 CHANGED_ELSEWHERE = "The prescription changed elsewhere; reload and check it first"
 
 
@@ -87,7 +88,7 @@ def _same(v: Optional[str]) -> str:
     return "".join((v or "").split()).casefold()
 
 
-def identity(m: Mapping[str, Any]) -> Tuple[str, str, str]:
+def identity(m: Mapping[str, Any]) -> Identity:
     """Two entries are the same medicine when name, strength and frequency match, ignoring case and spaces."""
     name = m.get("generic_name") or m.get("brand_name")  # older long-term entries may hold only a brand name
     return _same(name), _same(m.get("strength")), _same(m.get("frequency"))
@@ -172,68 +173,112 @@ async def require_ready(repo: ClinicalRepo, enc: dict) -> None:
         raise HTTPException(422, problem)
 
 
+async def _save_entry(repo: ClinicalRepo, pid: str, eid: str, item: dict) -> None:
+    """Writes the one long-term entry this medicine owns. Its `_id` is built from the encounter and item, so two runs
+    at the same time write the same entry."""
+    now = iso()
+    try:
+        saved = await repo.db[LONG_TERM].find_one_and_update(
+            {"_id": f"{eid}:{item['item_key']}", "owner_id": repo.uid},
+            {
+                "$set": {
+                    **{f: item.get(f) for f in MEDICINE_TEXT},
+                    "source_revision": item["revision"],
+                    "deleted_at": None,
+                    "updated_at": now,
+                },
+                "$setOnInsert": {
+                    "id": str(uuid.uuid4()),
+                    "patient_id": pid,
+                    "encounter_id": eid,
+                    "brand_name": None,
+                    "route": None,
+                    "indication": None,
+                    "source": "ENCOUNTER",
+                    "source_encounter_id": eid,
+                    "source_item_key": item["item_key"],
+                    "created_at": now,
+                },
+            },
+            projection={"_id": 0, "id": 1},
+            upsert=True,
+            return_document=True,
+        )
+    except DuplicateKeyError:
+        return  # another run of this step inserted the same entry a moment ago
+    await repo.audit(
+        "long_term_medicine_saved", LONG_TERM, saved["id"], {"encounter_id": eid, "item_key": item["item_key"]}
+    )
+
+
+async def _prescribed_elsewhere(repo: ClinicalRepo, pid: str, eid: str) -> Dict[Identity, Tuple[str, dict]]:
+    """Medicines on the patient's other completed encounters, newest encounter first."""
+    others = await repo.find(
+        S.CLINICAL_ENCOUNTERS,
+        {"patient_id": pid, "id": {"$ne": eid}, "status": {"$in": list(LOCKED_STATUSES)}, "deleted_at": None},
+        1000,
+        sort=[("encounter_at", -1)],
+    )
+    found: Dict[Identity, Tuple[str, dict]] = {}
+    for other in others:
+        for item in await active_items(repo, other["id"]):
+            found.setdefault(identity(item), (other["id"], item))
+    return found
+
+
 async def sync_long_term_list(repo: ClinicalRepo, enc: dict, addendum: Optional[dict]) -> None:
     """AFTER_LOCK: prescribed medicines join the patient's long-term list.
 
-    Each medicine owns at most one entry, whose `_id` is built from the encounter and item, so two runs at the same
-    time write the same entry. `source_revision` records what was last copied: an unchanged medicine is left alone,
-    even if its entry was removed from the list since.
+    `source_revision` records what was last copied: an unchanged medicine is left alone, even if its entry was removed
+    from the list since.
     """
     pid, eid = enc.get("patient_id"), enc["id"]
     if not pid:
         return
-    entries = repo.db[LONG_TERM]
-    listed = await entries.find(
-        {
-            "owner_id": repo.uid,
-            "patient_id": pid,
-            "$or": [{"deleted_at": None}, {"source_encounter_id": eid}],
-        },
-        {"_id": 0},
-    ).to_list(None)
+    listed = (
+        await repo.db[LONG_TERM]
+        .find(
+            {
+                "owner_id": repo.uid,
+                "patient_id": pid,
+                "$or": [{"deleted_at": None}, {"source_encounter_id": eid}],
+            },
+            {"_id": 0},
+        )
+        .to_list(None)
+    )
     own = {m["source_item_key"]: m for m in listed if m.get("source_encounter_id") == eid}
     # Only entries from elsewhere count as repeats: this encounter's own may still hold the values before a correction.
     elsewhere = {identity(m) for m in listed if m.get("source_encounter_id") != eid}
+    changed = [
+        i
+        for i in await latest_items(repo, eid)
+        if i["item_key"] not in own or own[i["item_key"]]["source_revision"] != i["revision"]
+    ]
 
-    for item in await latest_items(repo, eid):
-        key, mine = item["item_key"], own.get(item["item_key"])
-        if mine and mine["source_revision"] == item["revision"]:
-            continue
-        this_entry = {"_id": f"{eid}:{key}", "owner_id": repo.uid}
-        now, action = iso(), "long_term_medicine_saved"
+    # An entry stands for every visit that prescribed the same medicine. Before this one stops doing so, hand it to
+    # another visit that still prescribes it, or a correction here would take a current medicine off the list.
+    leaving = {
+        identity(own[i["item_key"]])
+        for i in changed
+        if i["item_key"] in own
+        and not own[i["item_key"]].get("deleted_at")
+        and (i["status"] != "active" or identity(i) != identity(own[i["item_key"]]))
+    } - elsewhere
+    if leaving:
+        others = await _prescribed_elsewhere(repo, pid, eid)
+        for medicine in leaving & others.keys():
+            await _save_entry(repo, pid, *others[medicine])
+            elsewhere.add(medicine)
+
+    for item in changed:
+        mine = own.get(item["item_key"])
         if item["status"] == "active" and identity(item) not in elsewhere:
-            try:
-                saved = await entries.find_one_and_update(
-                    this_entry,
-                    {
-                        "$set": {
-                            **{f: item.get(f) for f in MEDICINE_TEXT},
-                            "source_revision": item["revision"],
-                            "deleted_at": None,
-                            "updated_at": now,
-                        },
-                        "$setOnInsert": {
-                            "id": str(uuid.uuid4()),
-                            "patient_id": pid,
-                            "encounter_id": eid,
-                            "brand_name": None,
-                            "route": None,
-                            "indication": None,
-                            "source": "ENCOUNTER",
-                            "source_encounter_id": eid,
-                            "source_item_key": key,
-                            "created_at": now,
-                        },
-                    },
-                    projection={"_id": 0, "id": 1},
-                    upsert=True,
-                    return_document=True,
-                )
-            except DuplicateKeyError:
-                continue  # another run of this step inserted the same entry a moment ago
+            await _save_entry(repo, pid, eid, item)
         elif mine:  # removed, or corrected into something the patient already has
-            saved = await entries.find_one_and_update(
-                this_entry,
+            now = iso()
+            await repo.db[LONG_TERM].update_one(
+                {"id": mine["id"], "owner_id": repo.uid},
                 {
                     "$set": {
                         "source_revision": item["revision"],
@@ -241,9 +286,7 @@ async def sync_long_term_list(repo: ClinicalRepo, enc: dict, addendum: Optional[
                         "updated_at": now,
                     }
                 },
-                projection={"_id": 0, "id": 1},
             )
-            action = "long_term_medicine_removed"
-        else:
-            continue
-        await repo.audit(action, LONG_TERM, saved["id"], {"encounter_id": eid, "item_key": key})
+            await repo.audit(
+                "long_term_medicine_removed", LONG_TERM, mine["id"], {"encounter_id": eid, "item_key": item["item_key"]}
+            )

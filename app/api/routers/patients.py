@@ -1,5 +1,6 @@
 """Patient records."""
 
+import re
 import uuid
 from typing import Any, Dict, Optional
 
@@ -19,6 +20,7 @@ router = APIRouter()
 async def list_patients(user: CurrentUser, search: Optional[str] = None):
     q: Dict[str, Any] = {"owner_id": user["user_id"], "deleted_at": None}
     if search:
+        search = re.escape(search.strip())  # "+91" or "(" is text to find, not a pattern
         q["$or"] = [
             {"first_name": {"$regex": search, "$options": "i"}},
             {"last_name": {"$regex": search, "$options": "i"}},

@@ -62,6 +62,8 @@ async def ecg_analyze(body: EcgAnalyzeBody, user: CurrentUser):
     att = await _owned_attachment(body.attachment_id, user["user_id"])
     if not att:
         raise HTTPException(status_code=404, detail="ECG attachment not found")
+    if not await db.patients.find_one({"id": body.patient_id, "owner_id": user["user_id"]}, {"_id": 1}):
+        raise HTTPException(status_code=404, detail="Patient not found")
     await ensure_unlocked(user["user_id"], body.encounter_id)
     tracing = (await load_pages(att["storage_path"], allow_pdf=False)).pages[0]
     reader = reader_for("ecg")
@@ -140,7 +142,9 @@ async def ecg_compare(eid: str, user: CurrentUser):
     cur = await db.ecg_studies.find_one({"id": eid, "owner_id": user["user_id"]}, {"_id": 0})
     if not cur:
         raise HTTPException(status_code=404, detail="ECG not found")
-    await ensure_unlocked(user["user_id"], cur.get("encounter_id"))  # the comparison is saved on the study
+    await ensure_unlocked(
+        user["user_id"], cur.get("encounter_id"), outlives_encounter=True
+    )  # the comparison is saved on the study
     prev = await db.ecg_studies.find_one(
         {
             "owner_id": user["user_id"],
@@ -159,7 +163,7 @@ async def ecg_compare(eid: str, user: CurrentUser):
         f"PREVIOUS ECG ({prev.get('created_at', '')[:16]}):\n{jj.dumps(prev.get('ai_interpretation') or {})}\n\n"
         f"CURRENT ECG ({cur.get('created_at', '')[:16]}):\n{jj.dumps(cur.get('ai_interpretation') or {})}"
     )
-    raw = await ai_generate(cardio_data.ECG_COMPARE_SYSTEM, prompt, temperature=0)
+    raw = await ai_generate(cardio_data.ECG_COMPARE_SYSTEM, prompt)
     parsed = parse_json(raw) or {"changes": [], "summary": "Comparison could not be generated reliably."}
     parsed["available"] = True
     parsed["previous_date"] = prev.get("created_at")
@@ -173,7 +177,7 @@ async def ecg_review(eid: str, body: EcgReviewBody, user: CurrentUser):
     s = await db.ecg_studies.find_one({"id": eid, "owner_id": user["user_id"]}, {"_id": 0})
     if not s:
         raise HTTPException(status_code=404, detail="ECG not found")
-    await ensure_unlocked(user["user_id"], s.get("encounter_id"))
+    await ensure_unlocked(user["user_id"], s.get("encounter_id"), outlives_encounter=True)
     await db.ecg_studies.update_one(
         {"id": eid},
         {
@@ -195,7 +199,7 @@ async def ecg_structured(eid: str, body: EcgStructuredBody, user: CurrentUser):
     s = await db.ecg_studies.find_one({"id": eid, "owner_id": user["user_id"]}, {"_id": 0})
     if not s:
         raise HTTPException(status_code=404, detail="ECG not found")
-    await ensure_unlocked(user["user_id"], s.get("encounter_id"))
+    await ensure_unlocked(user["user_id"], s.get("encounter_id"), outlives_encounter=True)
     data = body.dict(exclude_none=True)
     note = cardio_data.render_structured_ecg_note(data)
     await db.ecg_studies.update_one(

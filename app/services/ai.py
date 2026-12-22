@@ -43,7 +43,6 @@ async def ai_generate(
     system_message: str,
     prompt: str,
     image_b64: Optional[str] = None,
-    temperature: Optional[float] = None,
     model: Optional[str] = None,
 ) -> str:
     content: list[dict[str, Any]] = []
@@ -57,14 +56,16 @@ async def ai_generate(
         "system": system_message,
         "messages": [{"role": "user", "content": content}],
     }
-    if temperature is not None:
-        kwargs["temperature"] = temperature
     try:
         resp = await _get_client().messages.create(**kwargs)
     except anthropic.APIError as ex:
         # Log the type only: provider messages can echo prompt text, which may hold clinical content.
         logger.warning("AI call failed: %s", type(ex).__name__)
         raise HTTPException(status_code=502, detail="AI service unavailable, please try again") from ex
+    if resp.stop_reason != "end_turn":
+        # Cut off or refused, although the call itself succeeded: half a clinical document must not look complete.
+        logger.warning("AI answer unusable: %s", resp.stop_reason)
+        raise HTTPException(status_code=502, detail="The AI answer was incomplete, please try again")
     return "".join(b.text for b in resp.content if b.type == "text")
 
 

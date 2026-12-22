@@ -42,7 +42,7 @@ async def admin_overview(user: CurrentUser):
         "totals": {
             "users": await db.users.count_documents({}),
             "patients": await db.patients.count_documents({}),
-            "encounters": await db.encounters.count_documents({}),
+            "encounters": await db.encounters.count_documents({"deleted_at": None}),
             "documents": await db.documents.count_documents({}),
             "ecgs": await db.ecg_studies.count_documents({"deleted_at": None}),
         },
@@ -80,7 +80,7 @@ async def admin_users(user: CurrentUser):
                 "onboarded": u.get("onboarded", False),
                 "created_at": u.get("created_at"),
                 "patients": await db.patients.count_documents({"owner_id": uid}),
-                "encounters": await db.encounters.count_documents({"owner_id": uid}),
+                "encounters": await db.encounters.count_documents({"owner_id": uid, "deleted_at": None}),
                 "ecgs": await db.ecg_studies.count_documents({"owner_id": uid, "deleted_at": None}),
                 "documents_this_month": um.get("ai_generation", 0),
                 "ecgs_this_month": um.get("ecg_analysis", 0),

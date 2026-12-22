@@ -644,6 +644,19 @@
       ],
       "title": "History Status"
      },
+     "patient_id": {
+      "anyOf": [
+       {
+        "maxLength": 64,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Patient Id"
+     },
      "setting": {
       "anyOf": [
        {
@@ -1114,6 +1127,64 @@
     "title": "HistoryEntryIn",
     "type": "object"
    },
+   "HubDocumentIn": {
+    "additionalProperties": false,
+    "properties": {
+     "doc_type": {
+      "enum": [
+       "full_history",
+       "discharge_summary"
+      ],
+      "title": "Doc Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "doc_type"
+    ],
+    "title": "HubDocumentIn",
+    "type": "object"
+   },
+   "InstructionIn": {
+    "additionalProperties": false,
+    "properties": {
+     "bundle_key": {
+      "anyOf": [
+       {
+        "maxLength": 64,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Bundle Key"
+     },
+     "item_id": {
+      "anyOf": [
+       {
+        "maxLength": 64,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Item Id"
+     },
+     "text": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "title": "InstructionIn",
+    "type": "object"
+   },
    "JoinIn": {
     "additionalProperties": false,
     "properties": {
@@ -1128,6 +1199,222 @@
      "code"
     ],
     "title": "JoinIn",
+    "type": "object"
+   },
+   "LabReportIn": {
+    "additionalProperties": false,
+    "description": "What the doctor confirmed: the draft after checking, or a report typed by hand.",
+    "properties": {
+     "attachment_id": {
+      "anyOf": [
+       {
+        "maxLength": 64,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Attachment Id"
+     },
+     "collected_date": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Collected Date"
+     },
+     "encounter_id": {
+      "anyOf": [
+       {
+        "maxLength": 64,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Encounter Id"
+     },
+     "lab_name": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Lab Name"
+     },
+     "notes": {
+      "anyOf": [
+       {
+        "maxLength": 20000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Notes"
+     },
+     "patient_id": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Patient Id",
+      "type": "string"
+     },
+     "reader": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ReaderInfo"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "report_date": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Report Date"
+     },
+     "results": {
+      "items": {
+       "$ref": "#/components/schemas/LabResult"
+      },
+      "maxItems": 500,
+      "title": "Results",
+      "type": "array"
+     },
+     "title": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Title"
+     }
+    },
+    "required": [
+     "patient_id"
+    ],
+    "title": "LabReportIn",
+    "type": "object"
+   },
+   "LabResult": {
+    "additionalProperties": false,
+    "properties": {
+     "flag": {
+      "anyOf": [
+       {
+        "enum": [
+         "H",
+         "L",
+         "HH",
+         "LL",
+         "abnormal"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Flag"
+     },
+     "name": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+     },
+     "page": {
+      "anyOf": [
+       {
+        "maximum": 10.0,
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Page"
+     },
+     "panel": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Panel"
+     },
+     "reference_range": {
+      "anyOf": [
+       {
+        "maxLength": 500,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reference Range"
+     },
+     "unit": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Unit"
+     },
+     "value": {
+      "anyOf": [
+       {
+        "maxLength": 1000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Value"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "title": "LabResult",
     "type": "object"
    },
    "LevelProb": {
@@ -1354,6 +1641,231 @@
      }
     },
     "title": "MedicationItem",
+    "type": "object"
+   },
+   "MedicineEdit": {
+    "additionalProperties": false,
+    "properties": {
+     "duration": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Duration"
+     },
+     "expected_revision": {
+      "minimum": 1.0,
+      "title": "Expected Revision",
+      "type": "integer"
+     },
+     "frequency": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Frequency"
+     },
+     "generic_name": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Generic Name",
+      "type": "string"
+     },
+     "instructions": {
+      "anyOf": [
+       {
+        "maxLength": 1000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Instructions"
+     },
+     "source": {
+      "default": "manual",
+      "enum": [
+       "manual",
+       "photo",
+       "patient_list"
+      ],
+      "title": "Source",
+      "type": "string"
+     },
+     "source_medication_id": {
+      "anyOf": [
+       {
+        "maxLength": 64,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Source Medication Id"
+     },
+     "strength": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Strength"
+     },
+     "time_of_day": {
+      "items": {
+       "enum": [
+        "morning",
+        "afternoon",
+        "evening",
+        "night"
+       ],
+       "type": "string"
+      },
+      "maxItems": 4,
+      "title": "Time Of Day",
+      "type": "array"
+     }
+    },
+    "required": [
+     "generic_name",
+     "expected_revision"
+    ],
+    "title": "MedicineEdit",
+    "type": "object"
+   },
+   "MedicineIn": {
+    "additionalProperties": false,
+    "properties": {
+     "duration": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Duration"
+     },
+     "frequency": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Frequency"
+     },
+     "generic_name": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Generic Name",
+      "type": "string"
+     },
+     "instructions": {
+      "anyOf": [
+       {
+        "maxLength": 1000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Instructions"
+     },
+     "source": {
+      "default": "manual",
+      "enum": [
+       "manual",
+       "photo",
+       "patient_list"
+      ],
+      "title": "Source",
+      "type": "string"
+     },
+     "source_medication_id": {
+      "anyOf": [
+       {
+        "maxLength": 64,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Source Medication Id"
+     },
+     "strength": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Strength"
+     },
+     "time_of_day": {
+      "items": {
+       "enum": [
+        "morning",
+        "afternoon",
+        "evening",
+        "night"
+       ],
+       "type": "string"
+      },
+      "maxItems": 4,
+      "title": "Time Of Day",
+      "type": "array"
+     }
+    },
+    "required": [
+     "generic_name"
+    ],
+    "title": "MedicineIn",
+    "type": "object"
+   },
+   "MedicinesIn": {
+    "additionalProperties": false,
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/MedicineIn"
+      },
+      "maxItems": 30,
+      "minItems": 1,
+      "title": "Items",
+      "type": "array"
+     }
+    },
+    "required": [
+     "items"
+    ],
+    "title": "MedicinesIn",
     "type": "object"
    },
    "NeuroIn": {
@@ -1851,6 +2363,29 @@
     "title": "PatientUpdate",
     "type": "object"
    },
+   "PlanIn": {
+    "additionalProperties": false,
+    "properties": {
+     "general_instructions": {
+      "items": {
+       "$ref": "#/components/schemas/InstructionIn"
+      },
+      "maxItems": 40,
+      "title": "General Instructions",
+      "type": "array"
+     },
+     "no_medicines": {
+      "title": "No Medicines",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "no_medicines",
+     "general_instructions"
+    ],
+    "title": "PlanIn",
+    "type": "object"
+   },
    "ProfileBody": {
     "additionalProperties": false,
     "properties": {
@@ -2025,6 +2560,31 @@
     "title": "RankedDx",
     "type": "object"
    },
+   "ReaderInfo": {
+    "additionalProperties": false,
+    "properties": {
+     "model": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Model",
+      "type": "string"
+     },
+     "provider": {
+      "enum": [
+       "anthropic",
+       "medgemma"
+      ],
+      "title": "Provider",
+      "type": "string"
+     }
+    },
+    "required": [
+     "provider",
+     "model"
+    ],
+    "title": "ReaderInfo",
+    "type": "object"
+   },
    "RejectIn": {
     "additionalProperties": false,
     "properties": {
@@ -2039,6 +2599,21 @@
      "reason"
     ],
     "title": "RejectIn",
+    "type": "object"
+   },
+   "RemoveIn": {
+    "additionalProperties": false,
+    "properties": {
+     "expected_revision": {
+      "minimum": 1.0,
+      "title": "Expected Revision",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "expected_revision"
+    ],
+    "title": "RemoveIn",
     "type": "object"
    },
    "ReopenIn": {
@@ -3130,6 +3705,64 @@
    }
   },
   "/api/clinical/encounters/{eid}": {
+   "delete": {
+    "operationId": "remove_encounter_api_clinical_encounters__eid__delete",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "eid",
+      "required": true,
+      "schema": {
+       "title": "Eid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Remove Encounter Api Clinical Encounters  Eid  Delete",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Remove Encounter",
+    "tags": [
+     "clinical-encounters"
+    ]
+   },
    "get": {
     "operationId": "get_encounter_api_clinical_encounters__eid__get",
     "parameters": [
@@ -3821,6 +4454,134 @@
     ]
    }
   },
+  "/api/clinical/encounters/{eid}/documents": {
+   "get": {
+    "operationId": "list_documents_api_clinical_encounters__eid__documents_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "eid",
+      "required": true,
+      "schema": {
+       "title": "Eid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response List Documents Api Clinical Encounters  Eid  Documents Get",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "List Documents",
+    "tags": [
+     "clinical-encounters"
+    ]
+   },
+   "post": {
+    "operationId": "draft_document_api_clinical_encounters__eid__documents_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "eid",
+      "required": true,
+      "schema": {
+       "title": "Eid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/HubDocumentIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Draft Document Api Clinical Encounters  Eid  Documents Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Draft Document",
+    "tags": [
+     "clinical-encounters"
+    ]
+   }
+  },
   "/api/clinical/encounters/{eid}/findings": {
    "get": {
     "operationId": "list_findings_api_clinical_encounters__eid__findings_get",
@@ -4326,6 +5087,364 @@
      }
     },
     "summary": "Save Neuro",
+    "tags": [
+     "clinical-encounters"
+    ]
+   }
+  },
+  "/api/clinical/encounters/{eid}/prescription": {
+   "get": {
+    "operationId": "get_prescription_api_clinical_encounters__eid__prescription_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "eid",
+      "required": true,
+      "schema": {
+       "title": "Eid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Get Prescription Api Clinical Encounters  Eid  Prescription Get",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Get Prescription",
+    "tags": [
+     "clinical-encounters"
+    ]
+   }
+  },
+  "/api/clinical/encounters/{eid}/prescription/items": {
+   "post": {
+    "operationId": "add_medicines_api_clinical_encounters__eid__prescription_items_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "eid",
+      "required": true,
+      "schema": {
+       "title": "Eid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/MedicinesIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Add Medicines Api Clinical Encounters  Eid  Prescription Items Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Add Medicines",
+    "tags": [
+     "clinical-encounters"
+    ]
+   }
+  },
+  "/api/clinical/encounters/{eid}/prescription/items/{item_key}": {
+   "put": {
+    "operationId": "edit_medicine_api_clinical_encounters__eid__prescription_items__item_key__put",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "eid",
+      "required": true,
+      "schema": {
+       "title": "Eid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "item_key",
+      "required": true,
+      "schema": {
+       "title": "Item Key",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/MedicineEdit"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Edit Medicine Api Clinical Encounters  Eid  Prescription Items  Item Key  Put",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Edit Medicine",
+    "tags": [
+     "clinical-encounters"
+    ]
+   }
+  },
+  "/api/clinical/encounters/{eid}/prescription/items/{item_key}/remove": {
+   "post": {
+    "operationId": "remove_medicine_api_clinical_encounters__eid__prescription_items__item_key__remove_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "eid",
+      "required": true,
+      "schema": {
+       "title": "Eid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "item_key",
+      "required": true,
+      "schema": {
+       "title": "Item Key",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RemoveIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Remove Medicine Api Clinical Encounters  Eid  Prescription Items  Item Key  Remove Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Remove Medicine",
+    "tags": [
+     "clinical-encounters"
+    ]
+   }
+  },
+  "/api/clinical/encounters/{eid}/prescription/plan": {
+   "put": {
+    "operationId": "save_plan_api_clinical_encounters__eid__prescription_plan_put",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "eid",
+      "required": true,
+      "schema": {
+       "title": "Eid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PlanIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Save Plan Api Clinical Encounters  Eid  Prescription Plan Put",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Save Plan",
     "tags": [
      "clinical-encounters"
     ]
@@ -5709,6 +6828,57 @@
     "summary": "Syndrome",
     "tags": [
      "clinical-guidelines"
+    ]
+   }
+  },
+  "/api/clinical/instruction-bundles": {
+   "get": {
+    "operationId": "instruction_bundles_api_clinical_instruction_bundles_get",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Instruction Bundles Api Clinical Instruction Bundles Get",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Instruction Bundles",
+    "tags": [
+     "clinical-encounters"
     ]
    }
   },
@@ -7562,6 +8732,354 @@
     ]
    }
   },
+  "/api/clinical/lab-reports": {
+   "get": {
+    "operationId": "list_reports_api_clinical_lab_reports_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "patient_id",
+      "required": true,
+      "schema": {
+       "maxLength": 64,
+       "minLength": 1,
+       "title": "Patient Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "include_retracted",
+      "required": false,
+      "schema": {
+       "default": false,
+       "title": "Include Retracted",
+       "type": "boolean"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 50,
+       "maximum": 100,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "skip",
+      "required": false,
+      "schema": {
+       "default": 0,
+       "maximum": 100000,
+       "minimum": 0,
+       "title": "Skip",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response List Reports Api Clinical Lab Reports Get",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "List Reports",
+    "tags": [
+     "clinical-encounters"
+    ]
+   },
+   "post": {
+    "operationId": "save_report_api_clinical_lab_reports_post",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/LabReportIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Save Report Api Clinical Lab Reports Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Save Report",
+    "tags": [
+     "clinical-encounters"
+    ]
+   }
+  },
+  "/api/clinical/lab-reports/read": {
+   "post": {
+    "description": "A draft for the doctor to check. Nothing is saved.",
+    "operationId": "read_report_api_clinical_lab_reports_read_post",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ExtractBody"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Read Report Api Clinical Lab Reports Read Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Read Report",
+    "tags": [
+     "clinical-encounters"
+    ]
+   }
+  },
+  "/api/clinical/lab-reports/{report_id}": {
+   "get": {
+    "operationId": "get_report_api_clinical_lab_reports__report_id__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "report_id",
+      "required": true,
+      "schema": {
+       "title": "Report Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Get Report Api Clinical Lab Reports  Report Id  Get",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Get Report",
+    "tags": [
+     "clinical-encounters"
+    ]
+   }
+  },
+  "/api/clinical/lab-reports/{report_id}/retract": {
+   "post": {
+    "description": "Marks a report entered in error. It stays on record; repeating the call changes nothing.",
+    "operationId": "retract_report_api_clinical_lab_reports__report_id__retract_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "report_id",
+      "required": true,
+      "schema": {
+       "title": "Report Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RetractIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Retract Report Api Clinical Lab Reports  Report Id  Retract Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Retract Report",
+    "tags": [
+     "clinical-encounters"
+    ]
+   }
+  },
   "/api/clinical/orgs": {
    "post": {
     "operationId": "create_org_api_clinical_orgs_post",
@@ -8179,7 +9697,11 @@
      "200": {
       "content": {
        "application/json": {
-        "schema": {}
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Dashboard Api Dashboard Get",
+         "type": "object"
+        }
        }
       },
       "description": "Successful Response"
@@ -9288,6 +10810,7 @@
   },
   "/api/medications/extract": {
    "post": {
+    "description": "Medicines read from a photo or PDF, as a draft for the doctor to check. Nothing is saved.",
     "operationId": "extract_medications_api_medications_extract_post",
     "parameters": [
      {
@@ -9321,7 +10844,11 @@
      "200": {
       "content": {
        "application/json": {
-        "schema": {}
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Extract Medications Api Medications Extract Post",
+         "type": "object"
+        }
        }
       },
       "description": "Successful Response"

@@ -152,7 +152,7 @@ async def change_status(repo: ClinicalRepo, enc: dict, target: str) -> dict:
     fresh = await repo.update_if(
         S.CLINICAL_ENCOUNTERS,
         enc["id"],
-        {"status": enc["status"], "open_addendum_id": None},
+        {"status": enc["status"], "open_addendum_id": None, "deleted_at": None},
         changes,
         push={"status_history": {"status": target, "at": iso(), "by": repo.actor_id, "reason": None}},
     )

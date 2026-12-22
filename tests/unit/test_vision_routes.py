@@ -32,11 +32,16 @@ class FakeCollection:
     async def insert_one(self, row: dict) -> None:
         self.rows.append(row)
 
+    async def find_one(self, *_a) -> dict:
+        return {"_id": 1}
+
 
 @pytest.fixture
 def api(monkeypatch):
     """`answers[page]` is what the model says about a page (an exception is raised instead)."""
-    state = SimpleNamespace(answers={}, total=0, studies=FakeCollection(), audit=FakeCollection(), calls=0)
+    state = SimpleNamespace(
+        answers={}, total=0, studies=FakeCollection(), patients=FakeCollection(), audit=FakeCollection(), calls=0
+    )
 
     async def attachment(aid, uid):
         return {"id": aid, "storage_path": "p", "patient_id": None} if aid == "mine" else None
@@ -63,7 +68,7 @@ def api(monkeypatch):
     for module in (medications, ecg):
         monkeypatch.setattr(module, "log_audit", nothing)
     monkeypatch.setattr(ecg, "ensure_unlocked", nothing)
-    monkeypatch.setattr(ecg, "db", SimpleNamespace(ecg_studies=state.studies))
+    monkeypatch.setattr(ecg, "db", SimpleNamespace(ecg_studies=state.studies, patients=state.patients))
     monkeypatch.setattr(vision, "ai_generate", model)
     monkeypatch.setattr(encounter_common, "_hits", {})
     app = FastAPI()

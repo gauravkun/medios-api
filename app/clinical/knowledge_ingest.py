@@ -17,6 +17,8 @@ import re
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from app.services.pages import render_thread
+
 MAX_BYTES = 20 * 1024 * 1024
 MAX_PAGES = 600
 OCR_MAX_PAGES = 40
@@ -178,7 +180,8 @@ def _docx_pages(data: bytes) -> List[Dict[str, Any]]:
 
 async def extract(ext: str, data: bytes, ocr: Optional[Callable] = None) -> Dict[str, Any]:
     if ext == ".pdf":
-        pages = await asyncio.to_thread(_pdf_pages, data)  # CPU-heavy (tables): keep the server responsive
+        # CPU-heavy (tables): off the event loop, on the one thread PyMuPDF may be used from
+        pages = await asyncio.get_running_loop().run_in_executor(render_thread, _pdf_pages, data)
     elif ext == ".docx":
         pages = _docx_pages(data)
     else:

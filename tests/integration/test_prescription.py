@@ -341,6 +341,24 @@ def test_an_addendum_corrects_only_the_entry_of_this_encounter(visit):
     assert later.long_term() == [("Amlodipine", "5 mg"), ("Metformin", "1 g"), ("Metformin", "500 mg")]
 
 
+def test_a_correction_never_takes_away_a_medicine_another_visit_still_prescribes(visit):
+    visit.add(METFORMIN, AMLODIPINE)
+    visit.complete()
+    later = Visit(visit.doc, visit.pid)
+    later.add(METFORMIN, AMLODIPINE)  # repeats: the entries of the first visit stand for both
+    later.complete()
+    assert later.long_term() == [("Amlodipine", "5 mg"), ("Metformin", "500 mg")]
+
+    aid = visit.reopen()
+    metformin, amlodipine = visit.get()["items"]
+    visit.edit(metformin, strength="1 g")
+    visit.remove(amlodipine)
+    visit.finalise(aid)
+    assert visit.long_term() == [("Amlodipine", "5 mg"), ("Metformin", "1 g"), ("Metformin", "500 mg")]
+    kept = mdb.patient_medications.find_one({"patient_id": visit.pid, "strength": "5 mg", "deleted_at": None})
+    assert kept["source_encounter_id"] == later.eid
+
+
 def test_two_doses_can_be_swapped_in_one_addendum(visit):
     visit.add(METFORMIN, {**METFORMIN, "strength": "850 mg"})
     visit.complete()

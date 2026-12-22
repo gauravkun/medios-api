@@ -82,10 +82,18 @@ def medicine_text(m: Optional[dict]) -> Optional[str]:
     return " · ".join(p for p in parts if p)
 
 
+def lab_report_text(r: dict) -> Optional[str]:
+    lines = [
+        " ".join(x for x in (f"{x['name']}:", x.get("value") or "not readable", x.get("unit"), x.get("flag")) if x)
+        for x in r.get("results") or []
+    ]
+    return "\n".join([*lines, *([r["notes"]] if r.get("notes") else [])]) or None
+
+
 def neuro_text(rec: Optional[dict]) -> Optional[str]:
     if not rec or neuro.is_blank(rec):
         return None
-    lines = [(rec.get("case_text") or "").strip() or "No findings"]
+    lines = [(rec.get("case_text") or "").strip() or "No findings recorded"]
     lines += [f"Engine: {x}" for x in neuro.support_lines(rec.get("results"))]
     if rec.get("exam_done"):
         lines.append(f"Examination steps done: {len(rec['exam_done'])}")
@@ -214,6 +222,7 @@ async def _stamped(repo: ClinicalRepo, eid: str, aid: str) -> List[dict]:
             lambda r: neuro.pretty(r["domain"]),
             lambda r: " · ".join(x for x in (r.get("text"), STATE_LABELS.get(r["state"])) if x),
         ),
+        (S.LAB_REPORTS, "lab_report", lambda r: r.get("title") or "Lab report", lab_report_text),
     ):
         for r in await repo.find(coll, mine, 5000, sort=oldest):
             out.append(_change(kind, label(r), None, value(r), r["created_at"], r["created_by"]))

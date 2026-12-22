@@ -32,7 +32,7 @@ TOO_LARGE = "The image is too large to read. Please upload a smaller one."
 
 # PyMuPDF does not support use from several threads, so one worker does all the drawing. MuPDF's own messages are
 # kept off stderr because they can quote the document.
-_renderer = ThreadPoolExecutor(1, "pages", initializer=lambda: pymupdf.TOOLS.mupdf_display_errors(False))
+render_thread = ThreadPoolExecutor(1, "pages", initializer=lambda: pymupdf.TOOLS.mupdf_display_errors(False))
 
 
 @dataclass(frozen=True)
@@ -54,7 +54,7 @@ async def load_pages(storage_path: str, allow_pdf: bool = True) -> Document:
         content, _ = await asyncio.to_thread(get_object, storage_path)
     except StorageError as ex:
         raise HTTPException(502, "The file could not be loaded, please try again") from ex
-    return await asyncio.get_running_loop().run_in_executor(_renderer, split_pages, content, allow_pdf)
+    return await asyncio.get_running_loop().run_in_executor(render_thread, split_pages, content, allow_pdf)
 
 
 def split_pages(content: bytes, allow_pdf: bool = True) -> Document:

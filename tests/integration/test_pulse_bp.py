@@ -11,7 +11,7 @@ import requests
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from app.clinical import pulse_bp as P  # noqa: E402
 
-API = "http://localhost:8001/api"
+API = os.environ.get("EXPO_PUBLIC_BACKEND_URL", "http://localhost:8001") + "/api"
 H = {"Authorization": "Bearer medios-demo-session-token-2026"}
 
 

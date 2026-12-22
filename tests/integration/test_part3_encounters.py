@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 from pymongo import MongoClient
 
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".env"))
-API = "http://localhost:8001/api"
+API = os.environ.get("EXPO_PUBLIC_BACKEND_URL", "http://localhost:8001") + "/api"
 A_TOKEN = "medios-demo-session-token-2026"
 B_TOKEN = f"synthetic-b-{uuid.uuid4().hex}"
 B_UID = "user_synthetic_b_" + uuid.uuid4().hex[:6]

@@ -10,7 +10,7 @@ from pymongo import MongoClient
 
 from app.clinical import guideline_logic as GL
 
-BASE = "http://localhost:8001/api/clinical"
+BASE = os.environ.get("EXPO_PUBLIC_BACKEND_URL", "http://localhost:8001") + "/api/clinical"
 DEMO = {"Authorization": "Bearer medios-demo-session-token-2026"}
 R1 = {"Authorization": "Bearer medios-test-reviewer1-token"}  # admin of the demo hospital
 R2 = {"Authorization": "Bearer medios-test-reviewer2-token"}  # not in any hospital

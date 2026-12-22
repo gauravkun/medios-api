@@ -13,7 +13,9 @@ import uuid
 import pytest
 import requests
 
-BASE = os.environ.get("KB_TEST_BASE", "http://localhost:8001/api/clinical/knowledge")
+BASE = os.environ.get(
+    "KB_TEST_BASE", os.environ.get("EXPO_PUBLIC_BACKEND_URL", "http://localhost:8001") + "/api/clinical/knowledge"
+)
 DEMO = {"Authorization": "Bearer medios-demo-session-token-2026"}
 R1 = {"Authorization": "Bearer medios-test-reviewer1-token"}
 R2 = {"Authorization": "Bearer medios-test-reviewer2-token"}

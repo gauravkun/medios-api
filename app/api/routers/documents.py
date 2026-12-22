@@ -2,6 +2,7 @@
 
 import uuid
 from typing import Any, Dict, Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
@@ -34,7 +35,9 @@ router = APIRouter()
 
 @router.post("/documents/generate")
 async def generate_document(body: GenerateBody, user: CurrentUser):
-    e = await db.encounters.find_one({"id": body.encounter_id, "owner_id": user["user_id"]}, {"_id": 0})
+    e = await db.encounters.find_one(
+        {"id": body.encounter_id, "owner_id": user["user_id"], "deleted_at": None}, {"_id": 0}
+    )
     if not e:
         raise HTTPException(status_code=404, detail="Encounter not found")
     await ensure_unlocked(user["user_id"], body.encounter_id)
@@ -146,6 +149,8 @@ async def generate_document(body: GenerateBody, user: CurrentUser):
     else:
         raise HTTPException(status_code=400, detail="Unknown document type")
 
+    if ai_generated:  # the model call is slow; the encounter may have been completed or removed meanwhile
+        await ensure_unlocked(user["user_id"], body.encounter_id)
     did = str(uuid.uuid4())
     doc = {
         "id": did,
@@ -187,7 +192,7 @@ async def list_documents(user: CurrentUser, patient_id: Optional[str] = None, do
 
 @router.get("/documents/{did}")
 async def get_document(did: str, user: CurrentUser):
-    d = await db.documents.find_one({"id": did, "owner_id": user["user_id"]}, {"_id": 0})
+    d = await db.documents.find_one({"id": did, "owner_id": user["user_id"], "deleted_at": None}, {"_id": 0})
     if not d:
         raise HTTPException(status_code=404, detail="Document not found")
     return {**d, "lock": await lock_info(user["user_id"], d.get("encounter_id"))}
@@ -195,7 +200,7 @@ async def get_document(did: str, user: CurrentUser):
 
 @router.patch("/documents/{did}")
 async def edit_document(did: str, body: DocEditBody, user: CurrentUser):
-    d = await db.documents.find_one({"id": did, "owner_id": user["user_id"]}, {"_id": 0})
+    d = await db.documents.find_one({"id": did, "owner_id": user["user_id"], "deleted_at": None}, {"_id": 0})
     if not d:
         raise HTTPException(status_code=404, detail="Document not found")
     if d.get("read_only"):
@@ -210,7 +215,7 @@ async def edit_document(did: str, body: DocEditBody, user: CurrentUser):
 
 
 async def _pdf_response(did: str, user: dict) -> Response:
-    d = await db.documents.find_one({"id": did, "owner_id": user["user_id"]}, {"_id": 0})
+    d = await db.documents.find_one({"id": did, "owner_id": user["user_id"], "deleted_at": None}, {"_id": 0})
     if not d:
         raise HTTPException(status_code=404, detail="Document not found")
     p = await db.patients.find_one({"id": d["patient_id"]}, {"_id": 0})
@@ -219,7 +224,11 @@ async def _pdf_response(did: str, user: dict) -> Response:
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{d["title"]}.pdf"', "Referrer-Policy": "no-referrer"},
+        # RFC 5987: a title may hold quotes or letters that a plain header cannot carry
+        headers={
+            "Content-Disposition": f"inline; filename*=UTF-8''{quote(d['title'], safe='')}.pdf",
+            "Referrer-Policy": "no-referrer",
+        },
     )
 
 
@@ -231,7 +240,7 @@ async def document_pdf(did: str, user: CurrentUser):
 @router.post("/documents/{did}/pdf-link")
 async def document_pdf_link(did: str, user: CurrentUser):
     """Short-lived link to the PDF, so the client never puts the session token in a URL."""
-    if not await db.documents.find_one({"id": did, "owner_id": user["user_id"]}, {"_id": 1}):
+    if not await db.documents.find_one({"id": did, "owner_id": user["user_id"], "deleted_at": None}, {"_id": 1}):
         raise HTTPException(status_code=404, detail="Document not found")
     return signed_link("document_pdf", f"documents/{did}/pdf", did, user["user_id"])
 

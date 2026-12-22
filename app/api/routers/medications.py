@@ -102,6 +102,8 @@ async def extract_medications(body: ExtractBody, user: CurrentUser) -> dict:
 
 @router.post("/medications/confirm")
 async def confirm_medications(body: ConfirmMedsBody, user: CurrentUser):
+    if not await db.patients.find_one({"id": body.patient_id, "owner_id": user["user_id"]}, {"_id": 1}):
+        raise HTTPException(status_code=404, detail="Patient not found")
     await ensure_unlocked(user["user_id"], body.encounter_id)
     saved = []
     for m in body.medications:

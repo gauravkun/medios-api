@@ -51,7 +51,7 @@ async def create_encounter(body: EncounterBody, user: CurrentUser):
 
 @router.get("/encounters/{eid}")
 async def get_encounter(eid: str, user: CurrentUser):
-    e = await db.encounters.find_one({"id": eid, "owner_id": user["user_id"]}, {"_id": 0})
+    e = await db.encounters.find_one({"id": eid, "owner_id": user["user_id"], "deleted_at": None}, {"_id": 0})
     if not e:
         raise HTTPException(status_code=404, detail="Encounter not found")
     p = await db.patients.find_one({"id": e["patient_id"]}, {"_id": 0})
@@ -60,7 +60,7 @@ async def get_encounter(eid: str, user: CurrentUser):
 
 @router.patch("/encounters/{eid}")
 async def update_encounter(eid: str, body: EncounterUpdate, user: CurrentUser):
-    e = await db.encounters.find_one({"id": eid, "owner_id": user["user_id"]}, {"_id": 0})
+    e = await db.encounters.find_one({"id": eid, "owner_id": user["user_id"], "deleted_at": None}, {"_id": 0})
     if not e:
         raise HTTPException(status_code=404, detail="Encounter not found")
     await ensure_unlocked(user["user_id"], eid)

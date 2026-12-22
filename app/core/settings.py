@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     anthropic_api_key: Optional[SecretStr] = None  # unset: AI routes answer 503 (ADR-022)
     llm_model: str = "claude-haiku-5-5"
     ocr_model: Optional[str] = None  # unset: same as llm_model
-    llm_max_tokens: int = Field(4096, ge=1, le=64000)
+    llm_max_tokens: int = Field(8192, ge=1, le=64000)
 
     # Which provider reads each kind of document (ADR-032). MedGemma runs on any OpenAI-compatible server.
     vision_provider_prescription: VisionProvider = "anthropic"

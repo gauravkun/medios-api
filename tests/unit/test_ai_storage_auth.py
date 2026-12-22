@@ -3,6 +3,7 @@ Google sign-in. No network, no database, no API keys."""
 
 import asyncio
 import base64
+import inspect
 import os
 import pathlib
 from types import SimpleNamespace
@@ -25,14 +26,15 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 
 class FakeMessages:
     def __init__(self, error=None):
-        self.calls, self.error = [], error
+        self.calls, self.error, self.stop_reason = [], error, "end_turn"
 
     async def create(self, **kw):
         self.calls.append(kw)
         if self.error:
             raise self.error
         return SimpleNamespace(
-            content=[SimpleNamespace(type="text", text="draft "), SimpleNamespace(type="text", text="text")]
+            stop_reason=self.stop_reason,
+            content=[SimpleNamespace(type="text", text="draft "), SimpleNamespace(type="text", text="text")],
         )
 
 
@@ -75,10 +77,10 @@ def test_missing_key_is_503_not_500(monkeypatch):
 def test_request_shape_and_text_joined(ai):
     async def go():
         mod, msgs = ai
-        out = await mod.ai_generate("SYSTEM", "PROMPT", image_b64=PNG, temperature=0)
+        out = await mod.ai_generate("SYSTEM", "PROMPT", image_b64=PNG)
         assert out == "draft text"
         call = msgs.calls[0]
-        assert call["model"] == mod.LLM_MODEL and call["system"] == "SYSTEM" and call["temperature"] == 0
+        assert call["model"] == mod.LLM_MODEL and call["system"] == "SYSTEM"
         assert call["max_tokens"] == mod.LLM_MAX_TOKENS
         blocks = call["messages"][0]["content"]
         assert blocks[0]["source"] == {"type": "base64", "media_type": "image/png", "data": PNG}
@@ -87,11 +89,12 @@ def test_request_shape_and_text_joined(ai):
     asyncio.run(go())
 
 
-def test_temperature_omitted_and_model_override(ai):
+def test_the_installed_sdk_accepts_every_argument_and_model_override(ai):
     async def go():
         mod, msgs = ai
         await mod.ai_generate("s", "p", model="other-model")
-        assert "temperature" not in msgs.calls[0] and msgs.calls[0]["model"] == "other-model"
+        accepted = inspect.signature(anthropic.resources.messages.AsyncMessages.create).parameters
+        assert set(msgs.calls[0]) <= set(accepted) and msgs.calls[0]["model"] == "other-model"
 
     asyncio.run(go())
 
@@ -105,6 +108,15 @@ def test_provider_error_becomes_502_without_provider_text(ai):
         assert e.value.status_code == 502 and "John" not in e.value.detail
 
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("reason", ["max_tokens", "refusal", "model_context_window_exceeded"])
+def test_a_cut_off_or_refused_answer_is_never_returned_as_complete(ai, reason):
+    mod, msgs = ai
+    msgs.stop_reason = reason
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(mod.ai_generate("s", "p"))
+    assert e.value.status_code == 502
 
 
 def test_ocr_uses_the_injected_generator():

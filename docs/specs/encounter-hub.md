@@ -77,18 +77,21 @@ instructions, source, source_medication_id, supersedes, addendum_id, entered_by,
 | `PUT /prescription/items/{item_key}` | `MedicineIn` + `expected_revision` | the new revision |
 | `POST /prescription/items/{item_key}/remove` | `{expected_revision}` | the `removed` revision |
 | `PUT /prescription/plan` | `{no_medicines, general_instructions: [{bundle_key?, item_id?, text (1-500)}] (<=40)}` | `{no_medicines, general_instructions}` |
-| `GET /clinical/instruction-bundles` | | `{bundles: [{key, version, title, review_status, items: [{id, text}]}]}` |
+| `GET /clinical/instruction-bundles` | | `{bundles: [{key, version, title, review_status, items: [{id, text, basis}]}]}` |
 
 - `items` = the latest active revision of each medicine, in the order added. An exact repeat (same name, strength and
   frequency) is 409. `no_medicines: true` with active medicines is 422.
 - `patient_medicines` = the patient's long-term list: `{id, generic_name, brand_name, strength, frequency, duration,
   time_of_day, instructions, created_at, source_encounter_id, on_prescription}`.
 - `document` = `{id, version, updated_at} | null`, the prescription document.
+- Completing needs a linked patient (422). `PATCH /clinical/encounters/{eid}` `{patient_id}` links one while the encounter
+  has none and is unlocked; an encounter never moves to another patient (409).
 - `no_medicines` and `general_instructions` live on the encounter as `prescription: {...}`.
 - **(owner)** After locking, every active medicine joins the patient's long-term list (`patient_medications`); an entry
   with the same name, strength and frequency is not repeated, and a different dose is **kept alongside** the old one.
   When an addendum *corrects or removes* an item this encounter itself added, that encounter's own entry follows the
-  correction (removed ones are soft-deleted), so a typing error does not stay on the list as a second dose.
+  correction (removed ones are soft-deleted), so a typing error does not stay on the list as a second dose. If another
+  completed encounter still prescribes the earlier medicine, it stays listed under that encounter.
 - **(owner)** General-instruction bundles for MASLD, diabetes, hypertension and other chronic disease (fomentation,
   walking and so on). The shipped text is `review_status: "draft"` until the owner has reviewed it.
 
@@ -96,8 +99,10 @@ instructions, source, source_medication_id, supersedes, addendum_id, entered_by,
 
 - `POST /clinical/encounters/{eid}/documents` `{doc_type: "full_history" | "discharge_summary"}` -> 201 document (AI
   draft). Only while the encounter is unlocked. Stored in `documents` with `encounter_id` = hub id and `source: "hub"`.
-- `GET /clinical/encounters/{eid}/documents` -> `{documents: [...]}` without content: hub documents and the linked heart
-  workup's documents, newest first.
+  422 when no patient is linked or nothing is recorded. The neurology findings, the engine results and (discharge summary)
+  the exact prescription are appended word for word after the model's text.
+- `GET /clinical/encounters/{eid}/documents` -> `{documents: [{id, type, title, source, version, ai_generated, read_only,
+  amendments, amendments_count, created_at, updated_at}]}`: hub documents and the linked heart workup's, newest first.
 - **(owner)** The prescription document is created when the encounter is completed and **updated in place** when an
   addendum is finalised: `version` goes up, and `amendments: [{addendum_id, seq, at, by, by_name, version}]` records each
   change (the earlier text is in the addendum snapshot). It is read-only: `PATCH /documents/{id}` answers 409.
@@ -108,7 +113,8 @@ instructions, source, source_medication_id, supersedes, addendum_id, entered_by,
 - **(owner)** Drafts never expire; only the doctor removes one. `DELETE /clinical/encounters/{eid}`: 409 once the
   encounter has ever been completed. A blank one is erased; anything else is hidden (`deleted_at`, `deleted_by`) and kept.
   Result `{id, removed: "erased" | "hidden"}`.
-- Hidden encounters answer 404 everywhere and never appear in lists.
+- Hidden encounters, their heart workup and their documents answer 404 and never appear in lists. ECG studies stay on the
+  patient and stay reviewable (`lock: null`).
 - `GET /dashboard` adds `pending_encounters: {items: [...], total}` (unfinished hub encounters, newest first, 10 items,
   each `{id, status, encounter_at, setting, presenting_complaint, patient: {id, first_name, last_name} | null,
   open_addendum}`). `pending_documentation` still lists drafts from the earlier form. `stats.patients_today` and
@@ -120,9 +126,15 @@ instructions, source, source_medication_id, supersedes, addendum_id, entered_by,
 One reader service with a provider per task, so MedGemma can replace Claude by configuration:
 `VISION_PROVIDER_PRESCRIPTION`, `VISION_PROVIDER_LAB_REPORT`, `VISION_PROVIDER_ECG` = `anthropic` (default) | `medgemma`.
 
-- `POST /medications/extract` `{attachment_id}`: photo or PDF -> `{medications, pages, pages_failed, reader}`.
-- `POST /clinical/lab-reports/read` `{attachment_id}` -> a **draft** `{report, pages, pages_failed, reader}`; nothing saved.
-- `POST /clinical/lab-reports` (doctor-confirmed) -> 201; `GET /clinical/lab-reports?patient_id=`;
+- `POST /medications/extract` `{attachment_id}`: photo or PDF -> `{medications, pages, pages_failed, items_unread,
+  reader}`. `pages` is the page count, `pages_failed` the page numbers that could not be read, `items_unread` how many
+  medicines were seen but left out as illegible, `reader` = `{provider, model}`. A drafted medicine may have only a brand
+  name. PDFs up to 10 pages.
+- `POST /clinical/lab-reports/read` `{attachment_id}` -> a **draft** `{report, pages, pages_failed, items_unread, reader}`; nothing
+  saved.
+- `POST /clinical/lab-reports` (doctor-confirmed) `{patient_id, encounter_id?, attachment_id?, reader?, title, lab_name,
+  report_date, collected_date, results, notes}` -> 201; `GET /clinical/lab-reports?patient_id=&limit=&skip=` -> `{reports,
+  total}`;
   `GET /clinical/lab-reports/{id}`; `POST /clinical/lab-reports/{id}/retract` `{reason}`.
 - `POST /ecg/analyze` uses the ECG provider and records which provider and model read the tracing.
 - Abnormal flags are stored only as printed on the report. Nothing is interpreted.

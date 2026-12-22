@@ -84,6 +84,7 @@ class EncounterCreate(Strict):
 
 
 class EncounterPatch(Strict):
+    patient_id: Optional[str] = Field(None, min_length=1, max_length=64)
     setting: Optional[SETTINGS] = None
     encounter_at: Optional[datetime] = None
     context: Optional[str] = Field(None, max_length=4000)
@@ -407,11 +408,18 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
                 409, f"Cannot move encounter from {enc['status']} to {target} (start an addendum to go back)"
             )
         changed = False
+        expected: Dict[str, Any] = {"status": enc["status"], "deleted_at": None}
+        if data.get("patient_id") not in (None, enc.get("patient_id")):
+            if enc.get("patient_id"):  # moving clinical data between patients is never a simple edit
+                raise HTTPException(409, "This encounter already belongs to a patient")
+            if not await patient_brief(repo, data["patient_id"]):
+                raise HTTPException(404, "Patient not found")
+            meta["patient_id"], expected["patient_id"] = data["patient_id"], None
         if meta:
             editable(enc)
             if "encounter_at" in meta:
                 meta["encounter_at"] = meta["encounter_at"].isoformat()
-            fresh = await repo.update_if(S.CLINICAL_ENCOUNTERS, eid, {"status": enc["status"]}, meta)
+            fresh = await repo.update_if(S.CLINICAL_ENCOUNTERS, eid, expected, meta)
             if not fresh:
                 raise HTTPException(409, "The encounter changed elsewhere; reload first")
             await repo.audit("encounter_updated", S.CLINICAL_ENCOUNTERS, eid, {"fields": sorted(meta)})

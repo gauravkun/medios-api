@@ -38,7 +38,7 @@ def env(monkeypatch, tmp_path):
 # --- defaults and profiles -----------------------------------------------------------------------------------
 def test_defaults(env):
     s = env.load()
-    assert (s.app_env, s.seed_demo, s.auto_migrate, s.llm_max_tokens) == ("development", False, True, 4096)
+    assert (s.app_env, s.seed_demo, s.auto_migrate, s.llm_max_tokens) == ("development", False, True, 8192)
     assert s.effective_ocr_model == s.llm_model and s.anthropic_api_key is None and s.signed_url_ttl_seconds == 120
     assert s.cors_origin_regex == st._LOCALHOST_ONLY
 
