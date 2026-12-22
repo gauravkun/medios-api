@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Optional
 from urllib.parse import urlsplit
 
+import httpx
 from dotenv import dotenv_values
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -144,7 +145,12 @@ class Settings(BaseSettings):
         if not tasks:
             return self
         used_by = ", ".join(f"VISION_PROVIDER_{task}" for task in tasks)
-        url = urlsplit(self.medgemma_base_url or "")
+        self.medgemma_base_url = (self.medgemma_base_url or "").strip()
+        url = urlsplit(self.medgemma_base_url)
+        try:
+            httpx.URL(self.medgemma_base_url)
+        except httpx.InvalidURL as ex:  # else every reading would fail, and only then
+            raise ValueError("MEDGEMMA_BASE_URL is not a valid address") from ex
         if url.scheme not in ("http", "https") or not url.hostname:
             raise ValueError(f"MEDGEMMA_BASE_URL (http or https) is required because {used_by} is medgemma")
         if self.is_production and url.scheme != "https":

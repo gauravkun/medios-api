@@ -89,6 +89,8 @@ def build_lab_reports_router(db: Any, get_current_user: Callable, is_admin: Call
         enc = None
         if body.encounter_id:
             enc = await get_enc(repo, body.encounter_id)
+            if not enc.get("patient_id"):  # it could still be linked to somebody else, with this report inside
+                raise HTTPException(422, "Link the patient to the encounter first")
             _same_patient(enc, body.patient_id, "encounter")
             editable(enc)
         if body.attachment_id:

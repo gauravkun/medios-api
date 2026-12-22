@@ -38,21 +38,63 @@ async def cardio_schema(pid: str, user: CurrentUser):
     return s
 
 
+_LEAD = re.compile(r"(?<![A-Za-z0-9])(?:V[1-6]|aV[RLF]|I{1,3})(?![A-Za-z0-9])", re.I)
+_RANGE = re.compile(r"\s*(?:-|–|—|to|through)\s*", re.I)
+_BARE_DIGIT = re.compile(r"(V[1-6]\s*(?:,|/|&|and|-|–|—|to|through)\s*)([1-6])(?![\w.]|\s*mm)", re.I)  # "V1-4", "V1, 2"
+_NEGATIVE = re.compile(
+    r"\W*(?:no|none|nil|not|absent|false|negative|without|n/?a)\b(?!.*\b(?:but|except|only)\b)", re.I
+)
+_NOT_SEEN = re.compile(r"\b(?:normal|isoelectric|unknown|unclear|cannot|unable)\b", re.I)
+_NOTHING = re.compile(r"\W*(?:no|none|nil|n/?a|false|null)?\W*", re.I)
+_LEAD_NAMES = {lead.upper(): lead for lead in cardio_data.ECG_LEADS}
+
+
+def _named_leads(clause: str) -> list[str]:
+    while (longer := _BARE_DIGIT.sub(r"\1V\2", clause)) != clause:
+        clause = longer
+    order, end = cardio_data.ECG_LEADS, 0
+    found: list[str] = []
+    for match in _LEAD.finditer(clause):
+        lead = _LEAD_NAMES[match[0].upper()]
+        if found and _RANGE.fullmatch(clause[end : match.start()]):
+            first, last = sorted((order.index(found[-1]), order.index(lead)))
+            if min(first // 3, 2) == min(last // 3, 2):  # both limb, both augmented or both chest leads
+                found += order[first + 1 : last]
+        found.append(lead)
+        end = match.end()
+    return found
+
+
+def _leads(value: Any) -> list[str]:
+    """The leads in whatever the model wrote. Text that names none is kept as it is unless it says there is nothing:
+    ST elevation in "inferior leads" must still raise the urgent flag."""
+    if isinstance(value, list):
+        return list(dict.fromkeys(lead for item in value for lead in _leads(item)))
+    text = "leads not named" if value is True else str(value or "").strip()
+    clauses = [c for c in re.split(r"[;\n]|\.\s", text) if c.strip() and not _NEGATIVE.match(c)]
+    named = list(dict.fromkeys(lead for clause in clauses for lead in _named_leads(clause)))
+    return named or ([text] if clauses and not _NOT_SEEN.search(text) else [])
+
+
 def _tidy(parsed: Any) -> Optional[dict]:
     """Model output is untrusted: the consensus and the safety net below crash, or read a text letter by letter, when
-    a model answers with null or text where a list or an object belongs. Lead names are picked out of such a text."""
+    a model answers with null or text where a list or an object belongs. What it said is kept, only in that shape."""
     if not isinstance(parsed, dict) or not parsed:
         return None
     if "ischemia" in parsed:
         given = parsed["ischemia"]
         ischemia = given if isinstance(given, dict) else {"summary": str(given)} if given else {}
         for key in ("st_elevation_leads", "st_depression_leads", "t_inversion_leads"):
-            if not isinstance(ischemia.get(key) or [], list):
-                ischemia[key] = [x for x in cardio_data.ECG_LEADS if re.search(rf"\b{x}\b", str(ischemia[key]))]
+            if key in ischemia:
+                ischemia[key] = _leads(ischemia[key])
         parsed["ischemia"] = ischemia
     for key in ("urgent_flags", "other_findings"):
-        if not isinstance(parsed.get(key) or [], list):
-            parsed[key] = [str(parsed[key])]
+        if parsed.get(key):
+            items = parsed[key] if isinstance(parsed[key], list) else [parsed[key]]
+            parsed[key] = [str(x) for x in items if x and not _NOTHING.fullmatch(str(x))]
+    rhythm = parsed.get("rhythm")
+    if rhythm is not None and not isinstance(rhythm, str):
+        parsed["rhythm"] = ", ".join(map(str, rhythm)) if isinstance(rhythm, list) else str(rhythm)
     return parsed
 
 
@@ -90,6 +132,8 @@ async def ecg_analyze(body: EcgAnalyzeBody, user: CurrentUser):
         }
         consensus = {"passes": 0, "disagreement": False}
     parsed = cardio_data.enforce_ischemia_safety(parsed)
+    # The reading can take minutes; the encounter may have been completed or removed meanwhile.
+    await ensure_unlocked(user["user_id"], body.encounter_id)
     eid = str(uuid.uuid4())
     study = {
         "id": eid,
@@ -164,9 +208,12 @@ async def ecg_compare(eid: str, user: CurrentUser):
         f"CURRENT ECG ({cur.get('created_at', '')[:16]}):\n{jj.dumps(cur.get('ai_interpretation') or {})}"
     )
     raw = await ai_generate(cardio_data.ECG_COMPARE_SYSTEM, prompt)
-    parsed = parse_json(raw) or {"changes": [], "summary": "Comparison could not be generated reliably."}
+    parsed = parse_json(raw)
+    if not isinstance(parsed, dict) or not parsed:
+        parsed = {"changes": [], "summary": "Comparison could not be generated reliably."}
     parsed["available"] = True
     parsed["previous_date"] = prev.get("created_at")
+    await ensure_unlocked(user["user_id"], cur.get("encounter_id"), outlives_encounter=True)  # it may be locked by now
     await db.ecg_studies.update_one({"id": eid}, {"$set": {"comparison": parsed, "updated_at": iso()}})
     await log_audit(user, "ecg_compared", cur.get("patient_id"))
     return parsed

@@ -120,6 +120,18 @@ def test_lab_report_draft(api):
     assert "Hb" not in str(api.audit.rows)
 
 
+def test_an_ecg_read_while_the_encounter_was_completed_is_not_saved(api, monkeypatch):
+    async def locked_once_read(uid, eid, **kw):
+        if api.calls:
+            raise HTTPException(409, "Encounter is completed")
+
+    monkeypatch.setattr(ecg, "ensure_unlocked", locked_once_read)
+    api.answers = {1: {"rhythm": "Sinus rhythm"}}
+    body = {"attachment_id": "mine", "patient_id": "p", "encounter_id": "e"}
+    assert api.post("/ecg/analyze", json=body).status_code == 409
+    assert api.calls == 3 and api.studies.rows == []
+
+
 def test_ecg_uses_its_own_provider_for_all_three_passes(api, monkeypatch):
     readings = []
 

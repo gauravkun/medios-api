@@ -106,7 +106,7 @@ async def _medgemma(system: str, prompt: str, image: PageImage, vary: bool) -> s
     except httpx.TimeoutException as ex:
         logger.warning("MedGemma call failed: %s", type(ex).__name__)
         raise HTTPException(504, "The reader took too long, please try again") from ex
-    except (httpx.HTTPError, ValueError, LookupError, TypeError, AttributeError) as ex:
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, LookupError, TypeError, AttributeError) as ex:
         # Type only: an error body can echo the request.
         logger.warning("MedGemma call failed: %s", type(ex).__name__)
         raise HTTPException(502, UNAVAILABLE) from ex

@@ -192,6 +192,16 @@ def test_medgemma_needs_a_url_and_the_message_names_the_task(env):
     assert s.medgemma_image_tokens == 1120
 
 
+def test_a_pasted_medgemma_url_is_cleaned_or_refused_at_startup(env):
+    env.set("VISION_PROVIDER_LAB_REPORT", "medgemma")
+    env.set("MEDGEMMA_BASE_URL", "https://reader.test/v1\n")
+    assert env.load().medgemma_base_url == "https://reader.test/v1"
+    for url in ("https://reader.test:abc/v1", "https://rea\nder.test/v1"):
+        env.set("MEDGEMMA_BASE_URL", url)
+        with pytest.raises(ValidationError, match="not a valid address"):
+            env.load()
+
+
 def test_medgemma_must_use_https_in_production(env):
     env.set("APP_ENV", "production")
     env.set("SIGNED_URL_SECRET", LONG)

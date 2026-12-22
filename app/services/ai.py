@@ -2,6 +2,7 @@
 
 import base64
 import json
+import math
 from typing import Any, Optional
 
 import anthropic
@@ -69,18 +70,34 @@ async def ai_generate(
     return "".join(b.text for b in resp.content if b.type == "text")
 
 
-def parse_json(raw: str):
+def _finite(digits: str) -> Optional[float]:
+    value = float(digits)
+    return value if math.isfinite(value) else None
+
+
+def _storable(digits: str) -> Optional[int]:
+    return int(digits) if len(digits) < 19 else None  # MongoDB holds 64-bit integers
+
+
+def parse_json(raw: str, as_printed: bool = False):
+    """None when there is no JSON in the answer. NaN and numbers too large to store become null: they can be neither
+    saved nor sent. `as_printed` keeps numbers as the text the model wrote, so 13.50 does not turn into 13.5."""
+
+    def read(part: str) -> Any:
+        real, whole = (str, str) if as_printed else (_finite, _storable)
+        return json.loads(part, parse_float=real, parse_int=whole, parse_constant=lambda _: None)
+
     text = (raw or "").strip()
     if text.startswith("```"):
         text = text.strip("`")
         text = text.split("\n", 1)[1] if "\n" in text else text
     try:
-        return json.loads(text)
+        return read(text)
     except Exception:
         start, end = text.find("{"), text.rfind("}")
         if start >= 0 and end > start:
             try:
-                return json.loads(text[start : end + 1])
+                return read(text[start : end + 1])
             except Exception:
                 return None
     return None

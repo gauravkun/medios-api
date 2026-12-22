@@ -63,7 +63,7 @@ class ReadMedicine(MedicationItem):
 
 def parse_medicines(raw: str) -> Optional[tuple[list[dict], int]]:
     """The usable medicines and how many had to be left out; None when the answer is not a medicine list."""
-    data = parse_json(raw)
+    data = parse_json(raw, as_printed=True)
     items = data.get("medications") if isinstance(data, dict) else data
     if not isinstance(items, list):
         return None

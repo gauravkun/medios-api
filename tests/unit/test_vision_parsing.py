@@ -17,6 +17,7 @@ from app.api.routers.medications import parse_medicines  # noqa: E402
 from app.clinical import lab_reports as L  # noqa: E402
 from app.data import cardio_data  # noqa: E402
 from app.schemas.request_bodies import ConfirmMedsBody  # noqa: E402
+from app.services.ai import parse_json  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -160,7 +161,7 @@ def test_pages_are_merged_in_order_with_page_numbers():
     report, unread = L.merge(
         {
             2: page(
-                [{"name": "TSH", "value": "2.1"}], lab_name="Other name", report_date="2026-03-12", notes="Fasting"
+                [{"name": "TSH", "value": "2.1"}], lab_name="TEST LAB Ltd.", report_date="2026-03-12", notes="Fasting"
             ),
             1: page([{"name": "ALT", "value": "40"}, {"name": ""}], lab_name="Test Lab", notes="Haemolysed"),
         }
@@ -169,6 +170,27 @@ def test_pages_are_merged_in_order_with_page_numbers():
     assert report["lab_name"] == "Test Lab" and report["report_date"] == "2026-03-12"
     assert report["notes"] == "Haemolysed\nFasting"
     L.LabReportIn.model_validate({**report, "patient_id": "p"})  # the draft can be sent back as it is
+
+
+def test_two_laboratories_in_one_file_are_two_reports():
+    report, unread = L.merge(
+        {
+            1: page([{"name": "Hb", "value": "13"}], lab_name="Lab A", report_date="2026-03-01"),
+            2: page([{"name": "HIV", "value": "R"}], lab_name="Lab B"),  # its date could not be read
+        }
+    )
+    assert (report["lab_name"], report["report_date"], unread) == (None, None, 1)
+    assert [(r["name"], r["page"]) for r in report["results"]] == [("Hb", 1), ("HIV", 2)]
+
+
+def test_numbers_are_kept_as_the_model_wrote_them():
+    raw = '{"results": [{"name": "A", "value": 13.50}, {"name": "B", "value": 0.00005}, {"name": "C", "value": NaN}]}'
+    read = L.parse_page(raw)
+    assert read and [r["value"] for r in read.results] == ["13.50", "0.00005", None]
+    medicines = parse_medicines('{"medications": [{"generic_name": "Digoxin", "strength": 0.250}]}')
+    assert medicines and medicines[0][0]["strength"] == "0.250"
+    ecg = parse_json('{"rate_bpm": NaN, "pr_ms": 1e999, "qrs_ms": 12345678901234567890, "qtc_ms": 412.5, "axis": -30}')
+    assert ecg == {"rate_bpm": None, "pr_ms": None, "qrs_ms": None, "qtc_ms": 412.5, "axis": -30}
 
 
 def test_two_reports_in_one_file_do_not_share_a_date():
@@ -205,6 +227,78 @@ def test_ecg_reading_with_wrong_types_neither_crashes_nor_loses_st_elevation():
     assert merged["ischemia"]["st_elevation_leads"] == ["aVL", "V2", "V3"] and consensus["disagreement"] is True
     assert passes[1]["urgent_flags"] == ["Chest pain"]
     assert cardio_data.enforce_ischemia_safety(merged)["urgent_flags"]
+
+
+@pytest.mark.parametrize(
+    ("given", "leads"),
+    [
+        ("V1-V4", ["V1", "V2", "V3", "V4"]),
+        ("v1-4, avl", ["V1", "V2", "V3", "V4", "aVL"]),
+        ("V2, 3 and 5", ["V2", "V3", "V5"]),
+        ("V2, 3 mm", ["V2"]),
+        ("AVF, II, III", ["aVF", "II", "III"]),
+        ("I to III", ["I", "II", "III"]),
+        ("II-aVF", ["II", "aVF"]),
+        (["V4-V6", "II"], ["V4", "V5", "V6", "II"]),
+        ([{"lead": "V2", "mm": 2}], ["V2"]),
+        ("inferior leads", ["inferior leads"]),
+        (True, ["leads not named"]),
+        ("None in I, II; V1-V2 2 mm", ["V1", "V2"]),
+        ("none except V3", ["V3"]),
+        ("No ST elevation in V1-V4", []),
+        *(
+            (x, [])
+            for x in ("none", "None.", "nil", "N/A", "not seen", "normal", "unknown", "", False, None, [], ["none"])
+        ),
+    ],
+)
+def test_lead_names_in_any_form(given, leads):
+    assert _tidy({"rhythm": "Sinus", "ischemia": {"st_elevation_leads": given}})["ischemia"] == {
+        "st_elevation_leads": leads
+    }
+
+
+@pytest.mark.parametrize(
+    "ischemia",
+    [
+        "ST elevation in II, III and aVF",
+        {"st_elevation_leads": "inferior leads"},
+        {"st_elevation_leads": True},
+        {"summary": "Marked ST-elevation, inferior"},
+    ],
+)
+@pytest.mark.parametrize("place", [0, 2])
+def test_st_elevation_in_any_shape_and_any_pass_raises_the_flag(ischemia, place):
+    passes = [{"rhythm": "Sinus", "rapid_read": "No acute change"} for _ in range(3)]
+    passes[place]["ischemia"] = ischemia
+    merged, consensus = cardio_data.merge_ecg_passes([_tidy(p) for p in passes])
+    flags = cardio_data.enforce_ischemia_safety(merged)["urgent_flags"]
+    assert len(flags) == 1 and "ST elevation" in flags[0]
+    assert consensus["disagreement"] and "in only 1 of 3 passes" in consensus["note"]
+
+
+def test_a_summary_without_a_change_raises_no_flag():
+    for text in ("No ST elevation or depression. Ischemia unlikely", "none", "No acute ischemia"):
+        merged, consensus = cardio_data.merge_ecg_passes([_tidy({"rhythm": "Sinus", "ischemia": text}) for _ in "123"])
+        assert cardio_data.enforce_ischemia_safety(merged)["urgent_flags"] == [] and not consensus["disagreement"]
+
+
+def test_what_most_passes_saw_is_not_lost_with_the_first_pass():
+    depression = {"st_depression_leads": ["V5", "V4"], "t_inversion_leads": ["aVL"]}
+    seen = {"rhythm": "Sinus rhythm", "ischemia": depression, "urgent_flags": ["QTc 560 ms"]}
+    clean = {"rhythm": "Sinus rhythm", "ischemia": {}, "urgent_flags": []}
+    merged, consensus = cardio_data.merge_ecg_passes(json.loads(json.dumps([clean, seen, seen])))
+    assert merged["ischemia"]["st_depression_leads"] == ["V4", "V5"]
+    assert merged["ischemia"]["t_inversion_leads"] == ["aVL"]
+    assert merged["urgent_flags"][0] == "QTc 560 ms" and "ST depression in V4, V5" in merged["urgent_flags"][1]
+    assert consensus["disagreement"] and "V4×2/3" in consensus["note"]
+    same, consensus = cardio_data.merge_ecg_passes(json.loads(json.dumps([seen, seen, seen])))
+    assert same["urgent_flags"] == merged["urgent_flags"] and not consensus["disagreement"]
+
+
+def test_ecg_text_fields_of_the_wrong_type():
+    odd = _tidy({"rhythm": ["AF", "LBBB"], "urgent_flags": "none", "other_findings": [None, "LVH"]})
+    assert odd == {"rhythm": "AF, LBBB", "urgent_flags": [], "other_findings": ["LVH"]}
 
 
 def test_ecg_tidy_leaves_good_readings_alone_and_drops_non_readings():

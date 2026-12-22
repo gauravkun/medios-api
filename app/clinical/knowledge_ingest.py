@@ -17,7 +17,7 @@ import re
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from app.services.pages import render_thread
+from app.services.isolated import isolated
 
 MAX_BYTES = 20 * 1024 * 1024
 MAX_PAGES = 600
@@ -30,6 +30,8 @@ ALLOWED = {
 }
 CHUNK_CHARS, OVERLAP = 1200, 150
 MIN_TEXT_PER_PAGE = 25  # below this a PDF page is treated as scanned -> OCR
+EXTRACT_SECONDS = 1800  # 600 pages of tables take several minutes
+_slots = asyncio.Semaphore(1)
 
 
 class IngestError(ValueError):
@@ -180,8 +182,10 @@ def _docx_pages(data: bytes) -> List[Dict[str, Any]]:
 
 async def extract(ext: str, data: bytes, ocr: Optional[Callable] = None) -> Dict[str, Any]:
     if ext == ".pdf":
-        # CPU-heavy (tables): off the event loop, on the one thread PyMuPDF may be used from
-        pages = await asyncio.get_running_loop().run_in_executor(render_thread, _pdf_pages, data)
+        try:
+            pages = await isolated(_slots, EXTRACT_SECONDS, _pdf_pages, data)
+        except TimeoutError as ex:
+            raise IngestError("PDF took too long to read; split it into smaller files") from ex
     elif ext == ".docx":
         pages = _docx_pages(data)
     else:

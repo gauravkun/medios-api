@@ -204,6 +204,15 @@ def test_report_cannot_mix_two_patients(people):
         assert r.status_code == 422 and "different patient" in r.json()["detail"], r.text
 
 
+def test_report_waits_until_the_encounter_has_a_patient(people):
+    d = people[0]
+    pid, eid = d.patient(), d.encounter(None)
+    r = d.call("POST", REPORTS, json=report(pid, encounter_id=eid))  # the encounter may still go to another patient
+    assert r.status_code == 422 and "Link the patient" in r.json()["detail"]
+    d.ok("PATCH", f"/clinical/encounters/{eid}", json={"patient_id": pid})
+    d.ok("POST", REPORTS, 201, json=report(pid, encounter_id=eid))
+
+
 def test_validation(people):
     d = people[0]
     pid = d.patient()

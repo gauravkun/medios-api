@@ -132,7 +132,7 @@ class PageRead:
 
 def parse_page(raw: str) -> Optional[PageRead]:
     """None when the answer is not a report at all, so the page counts as failed."""
-    data = parse_json(raw)
+    data = parse_json(raw, as_printed=True)
     if not isinstance(data, dict) or not isinstance(data.get("results"), list):
         return None
     page = PageRead({}, [], 0)
@@ -155,6 +155,13 @@ def parse_page(raw: str) -> Optional[PageRead]:
     return page
 
 
+def _one_laboratory(names: list[str]) -> bool:
+    """The same name read a little differently on another page ("Test Lab", "TEST LAB Pvt. Ltd.") is one laboratory."""
+    plain = ["".join(c for c in name.casefold() if c.isalnum()) for name in names]
+    shortest = min(plain, key=len, default="")
+    return all(shortest in name for name in plain)
+
+
 def merge(pages: dict[int, PageRead]) -> tuple[dict, int]:
     """One draft report from its pages, and how many things were left out."""
     ordered = sorted(pages.items())
@@ -163,12 +170,15 @@ def merge(pages: dict[int, PageRead]) -> tuple[dict, int]:
     def printed(name: str) -> list[Any]:
         return list(dict.fromkeys(v for _, page in ordered if (v := page.fields[name]) is not None))
 
-    report: dict[str, Any] = {name: next(iter(printed(name)), None) for name in ("title", "lab_name")}
-    for name in ("report_date", "collected_date"):
-        dates = printed(name)
-        # Two reports in one file: results must not end up under the wrong date, so the doctor fills it in.
-        report[name] = dates[0] if len(dates) == 1 else None
-        unread += len(dates) > 1
+    report: dict[str, Any] = {"title": next(iter(printed("title")), None)}
+    # Two reports in one file: results must not end up under the wrong laboratory or date, so the doctor fills them in.
+    several = not _one_laboratory(printed("lab_name"))
+    unread += several
+    for name in ("lab_name", "report_date", "collected_date"):
+        values = printed(name)
+        ambiguous = name != "lab_name" and len(values) > 1
+        report[name] = values[0] if values and not several and not ambiguous else None
+        unread += ambiguous
     report["results"] = [{**result, "page": number} for number, page in ordered for result in page.results]
     report["notes"] = "\n".join(printed("notes")) or None
     return report, unread
