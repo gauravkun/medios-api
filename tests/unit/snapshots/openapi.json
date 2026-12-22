@@ -833,6 +833,48 @@
     "title": "EncounterUpdate",
     "type": "object"
    },
+   "EngineResults": {
+    "additionalProperties": false,
+    "properties": {
+     "engine_version": {
+      "maxLength": 40,
+      "minLength": 1,
+      "title": "Engine Version",
+      "type": "string"
+     },
+     "localisation": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Localisation"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "logics": {
+      "items": {
+       "$ref": "#/components/schemas/LogicOut"
+      },
+      "maxItems": 8,
+      "title": "Logics",
+      "type": "array"
+     },
+     "next_tests": {
+      "items": {
+       "$ref": "#/components/schemas/NextTests"
+      },
+      "maxItems": 20,
+      "title": "Next Tests",
+      "type": "array"
+     }
+    },
+    "required": [
+     "engine_version"
+    ],
+    "title": "EngineResults",
+    "type": "object"
+   },
    "ExtractBody": {
     "additionalProperties": false,
     "properties": {
@@ -1088,6 +1130,129 @@
     "title": "JoinIn",
     "type": "object"
    },
+   "LevelProb": {
+    "additionalProperties": false,
+    "properties": {
+     "level": {
+      "enum": [
+       "cerebrum",
+       "brainstem",
+       "spinal_cord",
+       "spinal_roots",
+       "peripheral_nerve",
+       "neuromuscular_junction",
+       "muscle"
+      ],
+      "title": "Level",
+      "type": "string"
+     },
+     "prob": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Prob",
+      "type": "number"
+     }
+    },
+    "required": [
+     "level",
+     "prob"
+    ],
+    "title": "LevelProb",
+    "type": "object"
+   },
+   "Localisation": {
+    "additionalProperties": false,
+    "properties": {
+     "levels": {
+      "items": {
+       "$ref": "#/components/schemas/LevelProb"
+      },
+      "maxItems": 7,
+      "minItems": 1,
+      "title": "Levels",
+      "type": "array"
+     },
+     "low_confidence": {
+      "title": "Low Confidence",
+      "type": "boolean"
+     },
+     "sub": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Sub"
+     },
+     "supporting": {
+      "items": {
+       "maxLength": 200,
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 60,
+      "title": "Supporting",
+      "type": "array"
+     }
+    },
+    "required": [
+     "levels",
+     "low_confidence"
+    ],
+    "title": "Localisation",
+    "type": "object"
+   },
+   "LogicOut": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "enum": [
+       "tloc_seizure_vs_syncope",
+       "stroke_type",
+       "headache_primary_vs_secondary",
+       "dementia_subtype",
+       "parkinsonism_cause",
+       "cns_demyelination",
+       "acute_weakness",
+       "myelopathy_cause"
+      ],
+      "title": "Id",
+      "type": "string"
+     },
+     "low_confidence": {
+      "title": "Low Confidence",
+      "type": "boolean"
+     },
+     "ranked": {
+      "items": {
+       "$ref": "#/components/schemas/RankedDx"
+      },
+      "maxItems": 30,
+      "minItems": 1,
+      "title": "Ranked",
+      "type": "array"
+     },
+     "title": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "title",
+     "low_confidence",
+     "ranked"
+    ],
+    "title": "LogicOut",
+    "type": "object"
+   },
    "MedicationItem": {
     "description": "One medication in a confirm request. Extra keys are ignored: the handler copies only these fields.",
     "properties": {
@@ -1189,6 +1354,97 @@
      }
     },
     "title": "MedicationItem",
+    "type": "object"
+   },
+   "NeuroIn": {
+    "additionalProperties": false,
+    "properties": {
+     "case_text": {
+      "default": "",
+      "maxLength": 20000,
+      "title": "Case Text",
+      "type": "string"
+     },
+     "exam_done": {
+      "items": {
+       "maxLength": 200,
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 400,
+      "title": "Exam Done",
+      "type": "array"
+     },
+     "expected_revision": {
+      "anyOf": [
+       {
+        "minimum": 0.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expected Revision"
+     },
+     "manual_logics": {
+      "additionalProperties": {
+       "type": "boolean"
+      },
+      "propertyNames": {
+       "enum": [
+        "tloc_seizure_vs_syncope",
+        "stroke_type",
+        "headache_primary_vs_secondary",
+        "dementia_subtype",
+        "parkinsonism_cause",
+        "cns_demyelination",
+        "acute_weakness",
+        "myelopathy_cause"
+       ]
+      },
+      "title": "Manual Logics",
+      "type": "object"
+     },
+     "results": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/EngineResults"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "title": "NeuroIn",
+    "type": "object"
+   },
+   "NextTests": {
+    "additionalProperties": false,
+    "properties": {
+     "source": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Source",
+      "type": "string"
+     },
+     "tests": {
+      "items": {
+       "maxLength": 500,
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 40,
+      "title": "Tests",
+      "type": "array"
+     }
+    },
+    "required": [
+     "source",
+     "tests"
+    ],
+    "title": "NextTests",
     "type": "object"
    },
    "OrgIn": {
@@ -1744,6 +2000,29 @@
      }
     },
     "title": "PulseBpPreview",
+    "type": "object"
+   },
+   "RankedDx": {
+    "additionalProperties": false,
+    "properties": {
+     "dx": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Dx",
+      "type": "string"
+     },
+     "prob": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Prob",
+      "type": "number"
+     }
+    },
+    "required": [
+     "dx",
+     "prob"
+    ],
+    "title": "RankedDx",
     "type": "object"
    },
    "RejectIn": {
@@ -2716,7 +2995,8 @@
           "draft",
           "in_progress",
           "completed",
-          "closed"
+          "closed",
+          "pending"
          ],
          "type": "string"
         },
@@ -2964,6 +3244,204 @@
      }
     },
     "summary": "Patch Encounter",
+    "tags": [
+     "clinical-encounters"
+    ]
+   }
+  },
+  "/api/clinical/encounters/{eid}/addenda": {
+   "get": {
+    "operationId": "list_addenda_api_clinical_encounters__eid__addenda_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "eid",
+      "required": true,
+      "schema": {
+       "title": "Eid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response List Addenda Api Clinical Encounters  Eid  Addenda Get",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "List Addenda",
+    "tags": [
+     "clinical-encounters"
+    ]
+   }
+  },
+  "/api/clinical/encounters/{eid}/addenda/{aid}": {
+   "get": {
+    "operationId": "addendum_changes_api_clinical_encounters__eid__addenda__aid__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "eid",
+      "required": true,
+      "schema": {
+       "title": "Eid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "aid",
+      "required": true,
+      "schema": {
+       "title": "Aid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Addendum Changes Api Clinical Encounters  Eid  Addenda  Aid  Get",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Addendum Changes",
+    "tags": [
+     "clinical-encounters"
+    ]
+   }
+  },
+  "/api/clinical/encounters/{eid}/addenda/{aid}/finalise": {
+   "post": {
+    "operationId": "finalise_addendum_api_clinical_encounters__eid__addenda__aid__finalise_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "eid",
+      "required": true,
+      "schema": {
+       "title": "Eid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "aid",
+      "required": true,
+      "schema": {
+       "title": "Aid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Finalise Addendum Api Clinical Encounters  Eid  Addenda  Aid  Finalise Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Finalise Addendum",
     "tags": [
      "clinical-encounters"
     ]
@@ -3725,6 +4203,134 @@
     ]
    }
   },
+  "/api/clinical/encounters/{eid}/neuro": {
+   "get": {
+    "operationId": "get_neuro_api_clinical_encounters__eid__neuro_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "eid",
+      "required": true,
+      "schema": {
+       "title": "Eid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Get Neuro Api Clinical Encounters  Eid  Neuro Get",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Get Neuro",
+    "tags": [
+     "clinical-encounters"
+    ]
+   },
+   "put": {
+    "operationId": "save_neuro_api_clinical_encounters__eid__neuro_put",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "eid",
+      "required": true,
+      "schema": {
+       "title": "Eid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/NeuroIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Save Neuro Api Clinical Encounters  Eid  Neuro Put",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Save Neuro",
+    "tags": [
+     "clinical-encounters"
+    ]
+   }
+  },
   "/api/clinical/encounters/{eid}/pulse-bp": {
    "get": {
     "operationId": "get_pulse_bp_api_clinical_encounters__eid__pulse_bp_get",
@@ -3848,8 +4454,7 @@
   },
   "/api/clinical/encounters/{eid}/reopen": {
    "post": {
-    "description": "Authorised reopen: the owning doctor OR an admin, with a mandatory reason. Audited.",
-    "operationId": "reopen_api_clinical_encounters__eid__reopen_post",
+    "operationId": "start_addendum_api_clinical_encounters__eid__reopen_post",
     "parameters": [
      {
       "in": "path",
@@ -3891,7 +4496,11 @@
      "200": {
       "content": {
        "application/json": {
-        "schema": {}
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Start Addendum Api Clinical Encounters  Eid  Reopen Post",
+         "type": "object"
+        }
        }
       },
       "description": "Successful Response"
@@ -3907,7 +4516,7 @@
       "description": "Validation Error"
      }
     },
-    "summary": "Reopen",
+    "summary": "Start Addendum",
     "tags": [
      "clinical-encounters"
     ]

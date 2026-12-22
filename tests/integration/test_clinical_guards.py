@@ -43,8 +43,8 @@ def run(coro_fn):
 
 # ---------- 1. Collection count ----------
 def test_collection_count_is_33_data_plus_1_bookkeeping():
-    assert len(schema.DATA_COLLECTIONS) == 35
-    assert len(schema.ALL_COLLECTIONS) == 36
+    assert len(schema.DATA_COLLECTIONS) == 38
+    assert len(schema.ALL_COLLECTIONS) == 39
     assert schema.CLINICAL_MIGRATIONS not in schema.DATA_COLLECTIONS
     assert set(schema.TENANT_COLLECTIONS) | set(schema.KNOWLEDGE_COLLECTIONS) | {schema.AUDIT_EVENTS} == set(
         schema.DATA_COLLECTIONS
@@ -58,7 +58,7 @@ def test_rollback_keeps_bookkeeping_and_reapply_creates_33():
         refused = await migrations.rollback(db)
         assert refused["status"] == "refused"  # seeded GM templates count as data
         rb = await migrations.rollback(db, confirm=True)
-        assert rb["status"] == "rolled_back" and len(rb["dropped"]) == 35
+        assert rb["status"] == "rolled_back" and len(rb["dropped"]) == len(schema.DATA_COLLECTIONS)
         assert schema.CLINICAL_MIGRATIONS in await db.list_collection_names()
         res = await migrations.apply(db)
         assert res["status"] == "applied" and res["errors"] == [] and res["missing"] == []

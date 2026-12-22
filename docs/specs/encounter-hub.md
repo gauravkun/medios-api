@@ -1,0 +1,128 @@
+# Spec: the encounter hub as the only encounter form
+
+Status: accepted (owner decisions of 2026-12-23) · ADRs: ADR-027 to ADR-031
+
+The clinical encounter (`/api/clinical/encounters`) becomes the one encounter form. This file is the contract
+between the API and `medios-app`; the owner's decisions are marked **(owner)**.
+
+## 1. Lifecycle, lock and addenda (ADR-027)
+
+`draft -> in_progress -> completed -> closed`. `completed` and `closed` are **locked**.
+
+- **(owner)** After completion *every* field is locked: hub sections, prescription, neurology, the linked heart
+  workup, its ECG studies and every document made from the encounter.
+- **(owner)** A change needs an **addendum**: the owning doctor or an admin starts it with a mandatory reason, any
+  field can then be edited, and finalising it locks the encounter again. Doctor id, date/time and a change log are kept.
+- An admin can start and finalise an addendum on another doctor's encounter, but clinical data stays owner-scoped:
+  only the owning doctor can edit the fields.
+- **(owner)** Completing or closing needs a prescription: at least one active medicine, or "no medicines needed".
+  It also needs a linked patient. Checked when leaving an unlocked state, including when an addendum is finalised.
+
+| Route | Who | Result |
+|---|---|---|
+| `PATCH /clinical/encounters/{eid}` `{status}` | owner | conditional on the status read; 409 if it changed; finalises the open addendum if there is one |
+| `POST /clinical/encounters/{eid}/reopen` `{reason}` (5-500) | owner, admin | starts an addendum: `{id, status, reopened_from, addendum}`; 409 unless locked |
+| `POST /clinical/encounters/{eid}/addenda/{aid}/finalise` | owner, admin | re-locks to the earlier status; repeating it is safe |
+| `GET /clinical/encounters/{eid}/addenda` | owner | `{addenda: [...]}` newest first; reopenings from before this feature are listed with `legacy: true` |
+| `GET /clinical/encounters/{eid}/addenda/{aid}` | owner | `{addendum, changes: [{at, by, by_name, kind, label, action, from, to}]}` |
+
+Addendum: `{id, seq, reason, reopened_from, started_at, started_by, started_by_name, by_admin, finalised_at,
+finalised_by, finalised_by_name}`. `GET /clinical/encounters/{eid}` adds `locked`, `open_addendum` (or null),
+`counts.addenda`, `counts.prescription_items`, `counts.documents` and `neuro` (section 2).
+
+How the change log is built: append-only rows written while an addendum is open carry `addendum_id` (retractions carry
+`retracted_addendum_id`). Records edited in place (encounter fields, heart workup, ECG review, documents) are compared
+with a snapshot taken when the addendum started, kept in `encounter_addendum_snapshots` (insert-only).
+
+Lock hooks (`app/clinical/encounter_hooks.py`): `BEFORE_LOCK` may refuse with an HTTP error; `AFTER_LOCK` runs once the
+encounter is locked and must be idempotent. If an after-lock step fails the encounter stays locked with
+`after_lock_pending: true`, and the steps run again the next time the encounter is opened.
+
+Errors: a locked write answers **409** with `Encounter is completed. Start an addendum to make changes.`
+
+Legacy-side lock (`app/services/encounter_lock.py`): heart workup, ECG, documents, uploads and medicines hang off a
+"legacy" encounter id. The helper resolves that id (or a hub id) to the hub encounter. `GET /encounters/{id}`,
+`GET /ecg/{id}` and `GET /documents/{id}` return `lock: {encounter_id, locked, status, addendum_id} | null`.
+
+## 2. Neurology section (ADR-028)
+
+**(owner)** The neurology engine is part of the form, like the heart workup and the ECG: findings and engine results are
+saved with the encounter and follow the same lock and addendum rules.
+
+- Stored as append-only revisions in `encounter_observations` with `kind: "neuro_case"`.
+- `GET /clinical/encounters/{eid}/neuro` -> `{record | null}`.
+- `PUT /clinical/encounters/{eid}/neuro` `{case_text, manual_logics, exam_done, results, expected_revision}` -> the saved
+  record. 409 when locked or when the revision moved on; an identical save returns `unchanged: true`.
+- `results` is the engine output for exactly this case text, computed in the app: `{engine_version, localisation:
+  {levels: [{level, prob}], sub, low_confidence, supporting: [str]} | null, logics: [{id, title, low_confidence,
+  ranked: [{dx, prob}]}], next_tests: [{source, tests}]}`. It is stored as decision support, never as a diagnosis, and is
+  validated and size-capped like any client input.
+- `GET /clinical/encounters/{eid}` adds `neuro: {revision, saved_at, has_findings, top_level, low_confidence} | null`.
+- The history summary's `structured.neurology` and the hub documents carry the findings and, under a "decision support,
+  not a diagnosis" heading, the results.
+
+## 3. Prescription (ADR-029)
+
+Collection `encounter_prescription_items`: append-only revisions, unique on `(encounter_id, item_key, revision)`.
+Fields: `item_key, revision, status (active|removed), generic_name, strength, frequency, duration, time_of_day[],
+instructions, source, source_medication_id, supersedes, addendum_id, entered_by, patient_id`.
+
+`MedicineIn` = `{generic_name (1-200, required), strength?, frequency?, duration?, time_of_day: ["morning"|"afternoon"|
+"evening"|"night"], instructions? (<=1000), source: "manual"|"photo"|"patient_list", source_medication_id?}`
+
+| Route (`/clinical/encounters/{eid}/prescription...`) | Body | Result |
+|---|---|---|
+| `GET /prescription` | | `{items, no_medicines, general_instructions, patient_medicines, ready, locked, document}` |
+| `POST /prescription/items` | `{items: [MedicineIn] (1-30)}` | 201 `{items}`; clears `no_medicines` |
+| `PUT /prescription/items/{item_key}` | `MedicineIn` + `expected_revision` | the new revision |
+| `POST /prescription/items/{item_key}/remove` | `{expected_revision}` | the `removed` revision |
+| `PUT /prescription/plan` | `{no_medicines, general_instructions: [{bundle_key?, item_id?, text (1-500)}] (<=40)}` | `{no_medicines, general_instructions}` |
+| `GET /clinical/instruction-bundles` | | `{bundles: [{key, version, title, review_status, items: [{id, text}]}]}` |
+
+- `items` = the latest active revision of each medicine, in the order added. An exact repeat (same name, strength and
+  frequency) is 409. `no_medicines: true` with active medicines is 422.
+- `patient_medicines` = the patient's long-term list: `{id, generic_name, brand_name, strength, frequency, duration,
+  time_of_day, instructions, created_at, source_encounter_id, on_prescription}`.
+- `document` = `{id, version, updated_at} | null`, the prescription document.
+- `no_medicines` and `general_instructions` live on the encounter as `prescription: {...}`.
+- **(owner)** After locking, every active medicine joins the patient's long-term list (`patient_medications`); an entry
+  with the same name, strength and frequency is not repeated, and a different dose is **kept alongside** the old one.
+  When an addendum *corrects or removes* an item this encounter itself added, that encounter's own entry follows the
+  correction (removed ones are soft-deleted), so a typing error does not stay on the list as a second dose.
+- **(owner)** General-instruction bundles for MASLD, diabetes, hypertension and other chronic disease (fomentation,
+  walking and so on). The shipped text is `review_status: "draft"` until the owner has reviewed it.
+
+## 4. Documents (ADR-030)
+
+- `POST /clinical/encounters/{eid}/documents` `{doc_type: "full_history" | "discharge_summary"}` -> 201 document (AI
+  draft). Only while the encounter is unlocked. Stored in `documents` with `encounter_id` = hub id and `source: "hub"`.
+- `GET /clinical/encounters/{eid}/documents` -> `{documents: [...]}` without content: hub documents and the linked heart
+  workup's documents, newest first.
+- **(owner)** The prescription document is created when the encounter is completed and **updated in place** when an
+  addendum is finalised: `version` goes up, and `amendments: [{addendum_id, seq, at, by, by_name, version}]` records each
+  change (the earlier text is in the addendum snapshot). It is read-only: `PATCH /documents/{id}` answers 409.
+- Names, record numbers, phone numbers and similar identifiers are removed before text goes to the AI provider.
+
+## 5. Drafts and Home (ADR-031)
+
+- **(owner)** Drafts never expire; only the doctor removes one. `DELETE /clinical/encounters/{eid}`: 409 once the
+  encounter has ever been completed. A blank one is erased; anything else is hidden (`deleted_at`, `deleted_by`) and kept.
+  Result `{id, removed: "erased" | "hidden"}`.
+- Hidden encounters answer 404 everywhere and never appear in lists.
+- `GET /dashboard` adds `pending_encounters: {items: [...], total}` (unfinished hub encounters, newest first, 10 items,
+  each `{id, status, encounter_at, setting, presenting_complaint, patient: {id, first_name, last_name} | null,
+  open_addendum}`). `pending_documentation` still lists drafts from the earlier form. `stats.patients_today` and
+  `stats.documents_pending` count both kinds.
+- `GET /clinical/encounters` accepts `status=pending` (draft or in progress).
+
+## 6. Reading documents (ADR-032)
+
+One reader service with a provider per task, so MedGemma can replace Claude by configuration:
+`VISION_PROVIDER_PRESCRIPTION`, `VISION_PROVIDER_LAB_REPORT`, `VISION_PROVIDER_ECG` = `anthropic` (default) | `medgemma`.
+
+- `POST /medications/extract` `{attachment_id}`: photo or PDF -> `{medications, pages, pages_failed, reader}`.
+- `POST /clinical/lab-reports/read` `{attachment_id}` -> a **draft** `{report, pages, pages_failed, reader}`; nothing saved.
+- `POST /clinical/lab-reports` (doctor-confirmed) -> 201; `GET /clinical/lab-reports?patient_id=`;
+  `GET /clinical/lab-reports/{id}`; `POST /clinical/lab-reports/{id}/retract` `{reason}`.
+- `POST /ecg/analyze` uses the ECG provider and records which provider and model read the tracing.
+- Abnormal flags are stored only as printed on the report. Nothing is interpreted.

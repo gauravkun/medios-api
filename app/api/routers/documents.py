@@ -15,6 +15,7 @@ from app.data.seed_data import FORM_SCHEMAS
 from app.schemas.request_bodies import DocEditBody, GenerateBody
 from app.services.ai import ai_generate
 from app.services.audit import log_audit
+from app.services.encounter_lock import ensure_unlocked, lock_info
 from app.services.documents import (
     CARDIO_SYSTEM,
     DOC_TITLES,
@@ -36,6 +37,7 @@ async def generate_document(body: GenerateBody, user: CurrentUser):
     e = await db.encounters.find_one({"id": body.encounter_id, "owner_id": user["user_id"]}, {"_id": 0})
     if not e:
         raise HTTPException(status_code=404, detail="Encounter not found")
+    await ensure_unlocked(user["user_id"], body.encounter_id)
     p = await db.patients.find_one({"id": e["patient_id"]}, {"_id": 0})
 
     ai_types = {"hopi", "full_history", "examination", "progress_note", "discharge_summary", "cardiovascular_history"}
@@ -188,7 +190,7 @@ async def get_document(did: str, user: CurrentUser):
     d = await db.documents.find_one({"id": did, "owner_id": user["user_id"]}, {"_id": 0})
     if not d:
         raise HTTPException(status_code=404, detail="Document not found")
-    return d
+    return {**d, "lock": await lock_info(user["user_id"], d.get("encounter_id"))}
 
 
 @router.patch("/documents/{did}")
@@ -196,6 +198,9 @@ async def edit_document(did: str, body: DocEditBody, user: CurrentUser):
     d = await db.documents.find_one({"id": did, "owner_id": user["user_id"]}, {"_id": 0})
     if not d:
         raise HTTPException(status_code=404, detail="Document not found")
+    if d.get("read_only"):
+        raise HTTPException(status_code=409, detail="This document is made from the encounter; change it there")
+    await ensure_unlocked(user["user_id"], d.get("encounter_id"))
     updates = {"content": body.content, "updated_at": iso(), "version": d.get("version", 1) + 1}
     if body.title:
         updates["title"] = body.title

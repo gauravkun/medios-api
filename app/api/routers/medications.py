@@ -13,6 +13,7 @@ from app.core.database import db
 from app.schemas.request_bodies import ConfirmMedsBody, ExtractBody
 from app.services.ai import ai_generate
 from app.services.audit import log_audit
+from app.services.encounter_lock import ensure_unlocked
 from app.services.storage import get_object
 from app.services.usage import check_and_increment_usage
 
@@ -60,6 +61,7 @@ async def extract_medications(body: ExtractBody, user: CurrentUser):
 
 @router.post("/medications/confirm")
 async def confirm_medications(body: ConfirmMedsBody, user: CurrentUser):
+    await ensure_unlocked(user["user_id"], body.encounter_id)
     saved = []
     for m in body.medications:
         rec = {

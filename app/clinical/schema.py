@@ -51,10 +51,14 @@ AUDIT_EVENTS = "audit_events"
 # Part 3 additions (migration 0002)
 ENCOUNTER_HISTORY_ENTRIES = "encounter_history_entries"  # PMH/PSH/meds/allergies/family/social…
 HISTORY_SUMMARIES = "history_summaries"  # versioned, immutable summaries
+# Encounter hub additions (startup migration 0006, docs/specs/encounter-hub.md)
+ENCOUNTER_ADDENDUM_SNAPSHOTS = "encounter_addendum_snapshots"  # state of in-place records when an addendum started
+ENCOUNTER_PRESCRIPTION_ITEMS = "encounter_prescription_items"  # append-only medicine revisions
+LAB_REPORTS = "lab_reports"  # doctor-confirmed previous lab reports (patient-level)
 # Migration tracking
 CLINICAL_MIGRATIONS = "clinical_migrations"
 
-# 33 clinical DATA collections. Rollback may drop these (only when empty).
+# Clinical DATA collections. Rollback may drop these (only when empty).
 DATA_COLLECTIONS = [
     CLINICAL_ENCOUNTERS,
     ENCOUNTER_VITALS,
@@ -91,6 +95,9 @@ DATA_COLLECTIONS = [
     AUDIT_EVENTS,
     ENCOUNTER_HISTORY_ENTRIES,
     HISTORY_SUMMARIES,
+    ENCOUNTER_ADDENDUM_SNAPSHOTS,
+    ENCOUNTER_PRESCRIPTION_ITEMS,
+    LAB_REPORTS,
 ]
 # +1 bookkeeping collection that records migration runs. It is created on the very
 # first apply and is intentionally NEVER dropped by rollback (it keeps the
@@ -113,6 +120,9 @@ TENANT_COLLECTIONS = [
     ASSESSMENT_VERSIONS,
     ENCOUNTER_HISTORY_ENTRIES,
     HISTORY_SUMMARIES,
+    ENCOUNTER_ADDENDUM_SNAPSHOTS,
+    ENCOUNTER_PRESCRIPTION_ITEMS,
+    LAB_REPORTS,
 ]
 # ---- Global knowledge collections: shared, contain NO patient data, admin-write only,
 # and every text field is PHI-scanned before write / embedding. ----
@@ -140,7 +150,15 @@ KNOWLEDGE_COLLECTIONS = [
     KNOWLEDGE_REVIEWS,
 ]
 # Immutable collections: inserts only, never updated in place (new version instead).
-IMMUTABLE_COLLECTIONS = [AI_ASSESSMENTS, ASSESSMENT_VERSIONS, AUDIT_EVENTS, CHECKLIST_RESPONSES, HISTORY_SUMMARIES]
+IMMUTABLE_COLLECTIONS = [
+    AI_ASSESSMENTS,
+    ASSESSMENT_VERSIONS,
+    AUDIT_EVENTS,
+    CHECKLIST_RESPONSES,
+    HISTORY_SUMMARIES,
+    ENCOUNTER_ADDENDUM_SNAPSHOTS,
+    ENCOUNTER_PRESCRIPTION_ITEMS,
+]
 
 # ---- Application-level referential integrity (MongoDB has no foreign keys) ----
 # {collection: [(field, target_collection, required, owner_must_match)]}
@@ -159,6 +177,12 @@ REFERENCES = {
     ],
     ENCOUNTER_HISTORY_ENTRIES: [("encounter_id", CLINICAL_ENCOUNTERS, True, True)],
     HISTORY_SUMMARIES: [("encounter_id", CLINICAL_ENCOUNTERS, True, True)],
+    ENCOUNTER_ADDENDUM_SNAPSHOTS: [("encounter_id", CLINICAL_ENCOUNTERS, True, True)],
+    ENCOUNTER_PRESCRIPTION_ITEMS: [
+        ("encounter_id", CLINICAL_ENCOUNTERS, True, True),
+        ("patient_id", "patients", False, True),
+    ],
+    LAB_REPORTS: [("patient_id", "patients", True, True), ("encounter_id", CLINICAL_ENCOUNTERS, False, True)],
     # Part 4: knowledge records are versioned and linked by stable `key` (validated in knowledge_api).
     DISEASE_MANIFESTATIONS: [],
     MANAGEMENT_PATHWAYS: [],
@@ -244,6 +268,14 @@ INDEXES = {
     # ---- 0002 (Part 3) ----
     ENCOUNTER_HISTORY_ENTRIES: [([("encounter_id", 1), ("domain", 1)], {})],
     HISTORY_SUMMARIES: [([("encounter_id", 1), ("version", -1)], {"unique": True})],
+    # ---- encounter hub (startup migration 0006) ----
+    ENCOUNTER_ADDENDUM_SNAPSHOTS: [([("encounter_id", 1), ("addendum_id", 1)], {"unique": True})],
+    # append-only: two saves can never take the same revision of one medicine
+    ENCOUNTER_PRESCRIPTION_ITEMS: [([("encounter_id", 1), ("item_key", 1), ("revision", -1)], {"unique": True})],
+    LAB_REPORTS: [
+        ([("owner_id", 1), ("patient_id", 1), ("report_date", -1)], {}),
+        ([("id", 1)], {"unique": True}),
+    ],
 }
 INDEXES_0002 = [
     # append-only response revisions: duplicate revision for same item is impossible

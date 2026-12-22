@@ -12,6 +12,7 @@ from app.core.clock import iso
 from app.core.config import APP_NAME
 from app.core.database import db
 from app.services.audit import log_audit
+from app.services.encounter_lock import ensure_unlocked, hub_encounter
 from app.services.signed_links import signed_link, user_from_signed_link
 from app.services.storage import StorageError, get_object, put_object
 
@@ -25,6 +26,7 @@ async def upload_file(
     patient_id: Optional[str] = Query(None),
     encounter_id: Optional[str] = Query(None),
 ):
+    await ensure_unlocked(user["user_id"], encounter_id)
     data = await file.read()
     if len(data) > 15 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File too large (max 15MB)")
@@ -62,7 +64,8 @@ async def _owned_attachment(aid: str, user_id: str) -> Optional[dict]:
         if not await db.patients.find_one({"id": att["patient_id"], "owner_id": user_id}, {"_id": 1}):
             att = None
     if att and att.get("encounter_id"):
-        if not await db.encounters.find_one({"id": att["encounter_id"], "owner_id": user_id}, {"_id": 1}):
+        linked = await db.encounters.find_one({"id": att["encounter_id"], "owner_id": user_id}, {"_id": 1})
+        if not linked and not await hub_encounter(user_id, att["encounter_id"]):
             att = None
     return att
 

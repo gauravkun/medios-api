@@ -79,6 +79,11 @@ async def _complaints(db) -> None:
             await db.complaints.update_one({"id": d["id"]}, {"$set": d}, upsert=True)
 
 
+async def _encounter_hub(db) -> None:
+    """Re-ensures every clinical collection and index, which now include the encounter hub's (ADR-027, 029, 032)."""
+    await _clinical_foundation(db)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(
         "0001_base_indexes", "Indexes on users, sessions, patients, encounters, documents, complaints", _base_indexes
@@ -89,6 +94,9 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration("0003_gm_templates", "General Medicine presentations and approved v1 templates", _gm_templates),
     Migration("0004_knowledge_seed", "Knowledge base starter content, awaiting human review", _knowledge_seed),
     Migration("0005_complaints", "Standard chief complaints list", _complaints),
+    Migration(
+        "0006_encounter_hub", "Collections for addendum snapshots, prescription items and lab reports", _encounter_hub
+    ),
 )
 
 

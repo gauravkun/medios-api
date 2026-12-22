@@ -19,10 +19,16 @@ from app.api.routers import (
     system,
     usage,
 )
+from app.clinical.addenda_api import build_addenda_router
+from app.clinical.drafts_api import build_drafts_router
 from app.clinical.encounter_api import build_router as build_encounter_router
 from app.clinical.guideline_api import build_guideline_router
+from app.clinical.hub_documents_api import build_hub_documents_router
 from app.clinical.knowledge_api import build_knowledge_router
 from app.clinical.knowledge_ingest import make_ocr
+from app.clinical.lab_reports_api import build_lab_reports_router
+from app.clinical.neuro_api import build_neuro_router
+from app.clinical.prescription_api import build_prescription_router
 from app.core.config import ANTHROPIC_API_KEY, OCR_MODEL
 from app.core.database import db
 from app.core.security import get_current_user, is_admin
@@ -49,6 +55,15 @@ def build_api_router() -> APIRouter:
         api.include_router(module.router)
 
     api.include_router(build_encounter_router(db, get_current_user, is_admin, ai_generate))
+    for build in (
+        build_addenda_router,
+        build_neuro_router,
+        build_prescription_router,
+        build_drafts_router,
+        build_lab_reports_router,
+    ):
+        api.include_router(build(db, get_current_user, is_admin))
+    api.include_router(build_hub_documents_router(db, get_current_user, is_admin, ai_generate))
     knowledge = build_knowledge_router(
         db,
         get_current_user,

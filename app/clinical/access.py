@@ -28,11 +28,15 @@ def _iso() -> str:
 
 
 class ClinicalRepo:
-    def __init__(self, db: Any, user: dict, is_admin: bool = False) -> None:
+    def __init__(self, db: Any, user: dict, is_admin: bool = False, actor: Optional[dict] = None) -> None:
+        """`user` owns the data (every query is scoped to them). `actor` is who is acting when that is someone
+        else: an admin starting or finalising an addendum (ADR-027). Audit and created_by/updated_by name the actor."""
         if not user or not user.get("user_id"):
             raise AccessDenied("authentication required")
         self.db, self.user, self.is_admin = db, user, is_admin
         self.uid = user["user_id"]
+        self.actor = actor or user
+        self.actor_id = self.actor["user_id"]
 
     # ---- guards ----
     def _check_collection(self, coll: str, write: bool) -> None:
@@ -54,7 +58,7 @@ class ClinicalRepo:
         await self.db[schema.AUDIT_EVENTS].insert_one(
             {
                 "id": str(uuid.uuid4()),
-                "actor_id": self.uid,
+                "actor_id": self.actor_id,
                 "action": action,
                 "entity_type": coll,
                 "entity_id": entity_id,
@@ -68,7 +72,10 @@ class ClinicalRepo:
         await self._audit(action, coll, entity_id, detail)
 
     async def require_encounter(self, encounter_id: str) -> dict:
-        enc = await self.db[schema.CLINICAL_ENCOUNTERS].find_one({"id": encounter_id, "owner_id": self.uid}, {"_id": 0})
+        # A removed draft is kept for audit but behaves as if it did not exist (ADR-031).
+        enc = await self.db[schema.CLINICAL_ENCOUNTERS].find_one(
+            {"id": encounter_id, "owner_id": self.uid, "deleted_at": None}, {"_id": 0}
+        )
         if not enc:
             raise AccessDenied("encounter not found")  # same answer for missing / not yours
         return enc
@@ -81,7 +88,7 @@ class ClinicalRepo:
         doc.setdefault("created_at", _iso())
         if coll in schema.TENANT_COLLECTIONS:
             doc["owner_id"] = self.uid
-            doc.setdefault("created_by", self.uid)
+            doc.setdefault("created_by", self.actor_id)
         else:
             phi_guard.assert_no_phi(doc, await phi_guard.known_patient_identifiers(self.db))
         await integrity.validate_references(self.db, coll, doc)
@@ -118,10 +125,31 @@ class ClinicalRepo:
         if coll in schema.KNOWLEDGE_COLLECTIONS:
             phi_guard.assert_no_phi(merged, await phi_guard.known_patient_identifiers(self.db))
         await integrity.validate_references(self.db, coll, merged)
-        changes["updated_at"], changes["updated_by"] = _iso(), self.uid
+        changes["updated_at"], changes["updated_by"] = _iso(), self.actor_id
         res = await self.db[coll].update_one(self._scope(coll, {"id": doc_id}), {"$set": changes})
         await self._audit("update", coll, doc_id)
         return res.matched_count == 1
+
+    async def update_if(
+        self, coll: str, doc_id: str, expected: dict, changes: dict, push: Optional[dict] = None
+    ) -> Optional[dict]:
+        """Atomic conditional update: applies only while the document still matches `expected` (a Mongo filter).
+        Returns the updated document, or None when it no longer matches. For state changes, where a
+        read-then-write could act on a stale state."""
+        self._check_collection(coll, write=True)
+        if coll in schema.IMMUTABLE_COLLECTIONS or coll in schema.KNOWLEDGE_COLLECTIONS:
+            raise AccessDenied(f"'{coll}' does not support conditional updates")
+        changes = {k: v for k, v in changes.items() if k not in ("id", "owner_id", "created_by", "created_at")}
+        changes["updated_at"], changes["updated_by"] = _iso(), self.actor_id
+        op: dict = {"$set": changes}
+        if push:
+            op["$push"] = push
+        doc = await self.db[coll].find_one_and_update(
+            {**expected, **self._scope(coll, {"id": doc_id})}, op, projection={"_id": 0}, return_document=True
+        )
+        if doc:
+            await self._audit("update", coll, doc_id)
+        return doc
 
     async def delete(self, coll: str, doc_id: str) -> bool:
         self._check_collection(coll, write=True)

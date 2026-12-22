@@ -9,28 +9,44 @@ NO diagnostic reasoning, differentials, emergency screening or recommendations h
 """
 
 from __future__ import annotations
-import functools
 import json
 import math
 import re
-import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 from pymongo.errors import DuplicateKeyError
 
 from app.core.config import LLM_MODEL
 
-from . import schema, pulse_bp, pulse_bp_edu
-from .access import ClinicalRepo, AccessDenied
+from . import addenda, hub_documents, neuro, prescription, pulse_bp, pulse_bp_edu
+from . import schema as S
+from .access import ClinicalRepo
+from .encounter_common import (
+    Strict,
+    editable,
+    get_enc,
+    guard,
+    is_locked,
+    iso,
+    make_repo_dep,
+    patient_brief,
+    rate_limit,
+    stamp,
+    touch,
+)
+from .encounter_facts import (
+    VITAL_LABELS,
+    VITAL_SPECS,
+    checklists_for,
+    deterministic_hpi,
+    structured_summary,
+)
 from .engines import HistoryAndChecklistEngine
-from .integrity import IntegrityError
-from .phi_guard import PHIViolation
 
-S = schema
 STATES = Literal["positive", "negative", "unknown", "not_assessed", "not_applicable", "unable_to_obtain"]
 RESP_SOURCES = Literal["patient_reported", "carer_reported", "clinician_observed", "record_reviewed", "other"]
 OBS_SOURCES = Literal["measured", "reported", "imported", "device"]
@@ -50,14 +66,6 @@ HISTORY_DOMAINS = Literal[
 EXAM_SYSTEMS = Literal[
     "general", "cardiovascular", "respiratory", "abdomen", "neurological", "musculoskeletal", "skin", "ent", "other"
 ]
-
-
-def _iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 # ---------------- request models ----------------
@@ -81,10 +89,6 @@ class EncounterPatch(Strict):
     context: Optional[str] = Field(None, max_length=4000)
     status: Optional[Literal["in_progress", "completed", "closed"]] = None
     history_status: Optional[Literal["in_progress", "completed"]] = None
-
-
-class ReopenIn(Strict):
-    reason: str = Field(..., min_length=5, max_length=500)
 
 
 class ResponseIn(Strict):
@@ -145,33 +149,6 @@ class SummaryIn(Strict):
 class SummaryEditIn(Strict):
     clinician_text: str = Field(..., min_length=1, max_length=20000)
     expected_version: Optional[int] = Field(None, ge=1)
-
-
-# ---------------- vitals validation (plausibility, NOT normality) ----------------
-# Ranges reject physiologically impossible / mistyped values only. A value inside the
-# range is NOT labelled normal; no conversion is applied; the original unit is stored.
-VITAL_SPECS = {
-    "bp": {"mmHg": (30, 300)},
-    "hr": {"bpm": (10, 300)},
-    "rr": {"/min": (1, 80)},
-    "temp": {"°C": (25, 45), "°F": (77, 113)},
-    "spo2": {"%": (30, 100)},
-    "glucose": {"mg/dL": (10, 1500), "mmol/L": (0.5, 85)},
-    "weight": {"kg": (0.3, 400), "lb": (0.6, 900)},
-    "height": {"cm": (20, 260), "in": (8, 102)},
-    "gcs": {"score": (3, 15)},
-}
-VITAL_LABELS = {
-    "bp": "Blood pressure",
-    "hr": "Heart rate",
-    "rr": "Respiratory rate",
-    "temp": "Temperature",
-    "spo2": "SpO2",
-    "glucose": "Blood glucose",
-    "weight": "Weight",
-    "height": "Height",
-    "gcs": "GCS",
-}
 
 
 def _num(x: float) -> str:
@@ -240,20 +217,6 @@ def _validate_value(item: dict, options: List[str], body: ResponseIn) -> Any:
     return val
 
 
-# ---------------- rate limiting (per user, in-memory sliding window) ----------------
-_hits: Dict[str, List[float]] = {}
-
-
-def _rate(uid: str, bucket: str, limit: int, window: int = 60) -> None:
-    now, key = time.time(), f"{uid}:{bucket}"
-    hits = [t for t in _hits.get(key, []) if now - t < window]
-    if len(hits) >= limit:
-        _hits[key] = hits
-        raise HTTPException(429, "Too many requests — please slow down")
-    hits.append(now)
-    _hits[key] = hits
-
-
 DIAG_PHRASES = re.compile(
     r"\b(diagnos\w*|likely|suggestive of|consistent with|rule out|differential|"
     r"recommend\w*|impression|probable|treat(ment)?|prescribe\w*)\b",
@@ -264,62 +227,7 @@ DIAG_PHRASES = re.compile(
 def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate: Callable) -> APIRouter:
     r = APIRouter(prefix="/clinical", tags=["clinical-encounters"])
     engine = HistoryAndChecklistEngine(db)
-
-    async def repo_dep(user: dict = Depends(get_current_user)) -> ClinicalRepo:
-        _rate(user["user_id"], "clinical", 300)
-        return ClinicalRepo(db, user, is_admin(user))
-
-    def guard(fn):
-        """Map domain errors to consistent HTTP errors (404 hides foreign records)."""
-
-        @functools.wraps(fn)
-        async def wrapper(*a, **kw):
-            try:
-                return await fn(*a, **kw)
-            except AccessDenied as ex:
-                raise HTTPException(404 if "not found" in str(ex) else 403, str(ex))
-            except IntegrityError as ex:
-                raise HTTPException(422, str(ex))
-            except PHIViolation as ex:
-                raise HTTPException(422, str(ex))
-
-        return wrapper
-
-    async def get_enc(repo: ClinicalRepo, eid: str) -> dict:
-        try:
-            return await repo.require_encounter(eid)
-        except AccessDenied:
-            raise HTTPException(404, "Encounter not found")
-
-    def editable(enc: dict) -> None:
-        if enc["status"] in ("completed", "closed"):
-            raise HTTPException(409, f"Encounter is {enc['status']} — reopen it to make changes")
-
-    async def touch(repo: ClinicalRepo, enc: dict) -> None:
-        """First data entry moves draft -> in_progress (audited)."""
-        changes: Dict[str, Any] = {}
-        if enc["status"] == "draft":
-            changes["status"] = "in_progress"
-            changes["status_history"] = enc.get("status_history", []) + [
-                {"status": "in_progress", "at": _iso(), "by": repo.uid, "reason": "data entry started"}
-            ]
-        if enc.get("history_status") == "not_started":
-            changes["history_status"] = "in_progress"
-        if changes:
-            await repo.update(S.CLINICAL_ENCOUNTERS, enc["id"], changes)
-            if "status" in changes:
-                await repo.audit(
-                    "encounter_status_changed", S.CLINICAL_ENCOUNTERS, enc["id"], {"from": "draft", "to": "in_progress"}
-                )
-            enc.update(changes)
-
-    async def patient_brief(repo: ClinicalRepo, pid: Optional[str]) -> Optional[dict]:
-        if not pid:
-            return None
-        return await db.patients.find_one(
-            {"id": pid, "owner_id": repo.uid, "deleted_at": None},
-            {"_id": 0, "id": 1, "first_name": 1, "last_name": 1, "age": 1, "sex": 1, "mrn": 1, "patient_number": 1},
-        )
+    repo_dep = make_repo_dep(db, get_current_user, is_admin)
 
     async def build_complaint(c: ComplaintIn) -> dict:
         if bool(c.presentation_key) == bool(c.free_text):
@@ -347,34 +255,6 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
             "template_version": tpl["version"] if tpl else None,
         }
 
-    async def current_responses(repo: ClinicalRepo, eid: str) -> Dict[str, dict]:
-        rows = await repo.find(S.CHECKLIST_RESPONSES, {"encounter_id": eid}, limit=20000, sort=[("revision", -1)])
-        cur: Dict[str, dict] = {}
-        for row in rows:
-            cur.setdefault(row["item_id"], row)
-        return cur
-
-    async def checklists_for(repo: ClinicalRepo, enc: dict) -> List[dict]:
-        cur = await current_responses(repo, enc["id"])
-        out = []
-        for c in enc.get("complaints", []):
-            if not c.get("template_id"):
-                continue
-            tpl = await engine.load_template(c["template_id"])
-            if not tpl:
-                continue
-            out.append(
-                {
-                    "complaint_id": c["id"],
-                    "complaint": c["label"],
-                    "template_id": tpl["id"],
-                    "template": tpl,
-                    "responses": {k: v for k, v in cur.items() if v["template_id"] == tpl["id"]},
-                    "progress": engine.progress(tpl, cur),
-                }
-            )
-        return out
-
     def _enc_out(e: dict) -> dict:
         return {
             "id": e["id"],
@@ -386,6 +266,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
             "encounter_at": e.get("encounter_at"),
             "complaints": e.get("complaints", []),
             "presenting_complaint": e.get("presenting_complaint"),
+            "open_addendum": addenda.public(addenda.open_one(e)),
         }
 
     # ---------- presentations ----------
@@ -412,6 +293,8 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
     async def create_encounter(body: EncounterCreate, repo: ClinicalRepo = Depends(repo_dep)):
         if body.client_request_id:
             prior = await repo.find(S.CLINICAL_ENCOUNTERS, {"client_request_id": body.client_request_id}, 1)
+            if prior and prior[0].get("deleted_at"):
+                raise HTTPException(409, "This encounter was started and then removed; start a new one")
             if prior:
                 return {**_enc_out(prior[0]), "idempotent_replay": True}
         if body.patient_id and not await patient_brief(repo, body.patient_id):
@@ -420,7 +303,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
         keys = [c["presentation_key"] for c in complaints if c["presentation_key"]]
         if len(keys) != len(set(keys)):
             raise HTTPException(422, "Duplicate presenting complaint")
-        now = _iso()
+        now = iso()
         doc = {
             "patient_id": body.patient_id,
             "specialty": "general_medicine",
@@ -448,15 +331,15 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
     async def list_encounters(
         repo: ClinicalRepo = Depends(repo_dep),
         patient_id: Optional[str] = Query(None, max_length=64),
-        status: Optional[Literal["draft", "in_progress", "completed", "closed"]] = None,
+        status: Optional[Literal["draft", "in_progress", "completed", "closed", "pending"]] = None,
         limit: int = Query(20, ge=1, le=100),
         skip: int = Query(0, ge=0, le=100000),
     ):
-        q: Dict[str, Any] = {}
+        q: Dict[str, Any] = {"deleted_at": None}
         if patient_id:
             q["patient_id"] = patient_id
         if status:
-            q["status"] = status
+            q["status"] = {"$in": ["draft", "in_progress"]} if status == "pending" else status
         items = await repo.find(S.CLINICAL_ENCOUNTERS, q, limit, sort=[("encounter_at", -1)], skip=skip)
         total = await repo.count(S.CLINICAL_ENCOUNTERS, q)
         pids = list({i["patient_id"] for i in items if i.get("patient_id")})
@@ -476,8 +359,8 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
     @r.get("/encounters/{eid}")
     @guard
     async def get_encounter(eid: str, repo: ClinicalRepo = Depends(repo_dep)):
-        enc = await get_enc(repo, eid)
-        cls = await checklists_for(repo, enc)
+        enc = await addenda.retry_after_lock(repo, await get_enc(repo, eid))
+        cls = await checklists_for(repo, engine, enc)
         counts = {
             "vitals": await repo.count(S.ENCOUNTER_VITALS, {"encounter_id": eid, "status": "active"}),
             "exam_findings": await repo.count(
@@ -485,10 +368,16 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
             ),
             "history_entries": await repo.count(S.ENCOUNTER_HISTORY_ENTRIES, {"encounter_id": eid, "status": "active"}),
             "summaries": await repo.count(S.HISTORY_SUMMARIES, {"encounter_id": eid}),
+            "addenda": len(addenda.listing(enc)),
+            "prescription_items": len(await prescription.active_items(repo, eid)),
+            "documents": await db.documents.count_documents(hub_documents.documents_query(repo, enc)),
         }
-        enc.pop("client_request_id", None)
         return {
-            "encounter": enc,
+            "encounter": addenda.strip(enc),
+            "locked": is_locked(enc),
+            "open_addendum": addenda.public(addenda.open_one(enc)),
+            "after_lock_pending": bool(enc.get("after_lock_pending")),
+            "neuro": neuro.brief(await neuro.latest(repo, eid)),
             "patient": await patient_brief(repo, enc.get("patient_id")),
             "checklists": [
                 {
@@ -511,91 +400,28 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
         data = body.model_dump(exclude_none=True)
         if not data:
             raise HTTPException(422, "Nothing to update")
-        changes: Dict[str, Any] = {}
-        if "status" in data and data["status"] != enc["status"]:
-            if data["status"] not in S.STATUS_TRANSITIONS[enc["status"]]:
-                raise HTTPException(
-                    409, f"Cannot move encounter from {enc['status']} to {data['status']} (use /reopen to go back)"
-                )
-            changes["status"] = data["status"]
-            changes["status_history"] = enc.get("status_history", []) + [
-                {"status": data["status"], "at": _iso(), "by": repo.uid, "reason": None}
-            ]
         meta = {k: data[k] for k in ("setting", "encounter_at", "context", "history_status") if k in data}
+        target = data.get("status")
+        if target and target != enc["status"] and target not in S.STATUS_TRANSITIONS[enc["status"]]:
+            raise HTTPException(
+                409, f"Cannot move encounter from {enc['status']} to {target} (start an addendum to go back)"
+            )
+        changed = False
         if meta:
             editable(enc)
             if "encounter_at" in meta:
                 meta["encounter_at"] = meta["encounter_at"].isoformat()
-            changes.update(meta)
-        if not changes:
-            return {"encounter": enc, "unchanged": True}
-        await repo.update(S.CLINICAL_ENCOUNTERS, eid, changes)
-        if changes.get("status") in ("completed", "closed") and enc.get("legacy_encounter_id"):
-            # keep the linked cardio/ECG workup encounter in step (no orphan drafts)
-            await db.encounters.update_one(
-                {"id": enc["legacy_encounter_id"], "owner_id": repo.uid},
-                {"$set": {"status": "complete", "updated_at": _iso()}},
-            )
-        await repo.audit(
-            "encounter_updated",
-            S.CLINICAL_ENCOUNTERS,
-            eid,
-            {
-                "fields": sorted(k for k in changes if k != "status_history"),
-                "status_from": enc["status"],
-                "status_to": changes.get("status", enc["status"]),
-            },
-        )
-        return {"encounter": await repo.get(S.CLINICAL_ENCOUNTERS, eid)}
-
-    @r.post("/encounters/{eid}/reopen")
-    @guard
-    async def reopen(eid: str, body: ReopenIn, user: dict = Depends(get_current_user)):
-        """Authorised reopen: the owning doctor OR an admin, with a mandatory reason. Audited."""
-        _rate(user["user_id"], "clinical", 300)
-        admin = is_admin(user)
-        q = {"id": eid} if admin else {"id": eid, "owner_id": user["user_id"]}
-        enc = await db[S.CLINICAL_ENCOUNTERS].find_one(q, {"_id": 0})
-        if not enc:
-            raise HTTPException(404, "Encounter not found")
-        if enc["status"] not in ("completed", "closed"):
-            raise HTTPException(409, "Only completed or closed encounters can be reopened")
-        hist = enc.get("status_history", []) + [
-            {
-                "status": "in_progress",
-                "at": _iso(),
-                "by": user["user_id"],
-                "reason": body.reason,
-                "reopened_from": enc["status"],
-            }
-        ]
-        await db[S.CLINICAL_ENCOUNTERS].update_one(
-            {"id": eid},
-            {
-                "$set": {
-                    "status": "in_progress",
-                    "status_history": hist,
-                    "updated_at": _iso(),
-                    "updated_by": user["user_id"],
-                }
-            },
-        )
-        await db[S.AUDIT_EVENTS].insert_one(
-            {
-                "id": str(uuid.uuid4()),
-                "actor_id": user["user_id"],
-                "action": "encounter_reopened",
-                "entity_type": S.CLINICAL_ENCOUNTERS,
-                "entity_id": eid,
-                "created_at": _iso(),
-                "detail": {
-                    "from": enc["status"],
-                    "by_admin": admin and enc["owner_id"] != user["user_id"],
-                    "reason_length": len(body.reason),
-                },
-            }
-        )
-        return {"id": eid, "status": "in_progress", "reopened_from": enc["status"]}
+            fresh = await repo.update_if(S.CLINICAL_ENCOUNTERS, eid, {"status": enc["status"]}, meta)
+            if not fresh:
+                raise HTTPException(409, "The encounter changed elsewhere; reload first")
+            await repo.audit("encounter_updated", S.CLINICAL_ENCOUNTERS, eid, {"fields": sorted(meta)})
+            enc, changed = fresh, True
+        if target and target != enc["status"]:
+            enc, changed = await addenda.change_status(repo, enc, target), True
+        elif target:
+            enc = await addenda.retry_after_lock(repo, enc)
+        out: Dict[str, Any] = {"encounter": addenda.strip(enc)}
+        return out if changed else {**out, "unchanged": True}
 
     @r.post("/encounters/{eid}/complaints", status_code=201)
     @guard
@@ -631,7 +457,8 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
             {"id": enc["legacy_encounter_id"], "owner_id": repo.uid}, {"_id": 1}
         ):
             return {"encounter_id": enc["legacy_encounter_id"], "patient_id": enc["patient_id"]}
-        lid, now = str(uuid.uuid4()), _iso()
+        editable(enc)  # viewing an existing workup is fine when locked; starting one is a change
+        lid, now = str(uuid.uuid4()), iso()
         await db.encounters.insert_one(
             {
                 "id": lid,
@@ -670,7 +497,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
         return {
             "encounter_id": eid,
             "status": enc["status"],
-            "checklists": await checklists_for(repo, enc),
+            "checklists": await checklists_for(repo, engine, enc),
             "state_meaning": {
                 "negative": "explicitly absent",
                 "unknown": "asked, answer not known",
@@ -728,6 +555,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
                 "revision": cur_rev + 1,
                 "supersedes": cur["id"] if cur else None,
                 "entered_by": repo.uid,
+                **stamp(enc),
             }
             try:
                 saved = await repo.insert(S.CHECKLIST_RESPONSES, doc)
@@ -766,7 +594,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
         editable(enc)
         for v in body.vitals:
             _validate_vital(v)
-        now, saved = _iso(), []
+        now, saved = iso(), []
         for v in body.vitals:
             saved.append(
                 await repo.insert(
@@ -781,6 +609,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
                         "source": v.source,
                         "entered_by": repo.uid,
                         "status": "active",
+                        **stamp(enc),
                     },
                 )
             )
@@ -805,7 +634,15 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
             raise HTTPException(404, "Record not found")
         if row.get("status") == "entered_in_error":
             return row
-        await repo.update(coll, rid, {"status": "entered_in_error", "retracted_reason": reason})
+        changes = {
+            "status": "entered_in_error",
+            "retracted_reason": reason,
+            "retracted_at": iso(),
+            "retracted_by": repo.uid,
+        }
+        if enc.get("open_addendum_id"):
+            changes["retracted_addendum_id"] = enc["open_addendum_id"]
+        await repo.update(coll, rid, changes)
         await repo.audit("record_entered_in_error", coll, rid, {"encounter_id": eid})
         return await repo.get(coll, rid)
 
@@ -878,6 +715,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
                     "examiner_id": repo.uid,
                     "examiner_name": repo.user.get("name"),
                     "source": "measured",
+                    **stamp(enc),
                 },
             )
         except DuplicateKeyError:
@@ -908,6 +746,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
                 "detail": body.text.strip(),
                 "source": body.source,
                 "status": "active",
+                **stamp(enc),
             },
         )
         await touch(repo, enc)
@@ -979,6 +818,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
                 "patient_record_ref": body.patient_record_ref,
                 "status": "active",
                 "entered_by": repo.uid,
+                **stamp(enc),
             },
         )
         await touch(repo, enc)
@@ -990,115 +830,6 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
         return await _retract(repo, S.ENCOUNTER_HISTORY_ENTRIES, eid, hid, body.reason)
 
     # ---------- history summary ----------
-    async def structured_summary(repo: ClinicalRepo, enc: dict) -> dict:
-        cls = await checklists_for(repo, enc)
-        complaints = []
-        for c in cls:
-            pos, neg, unk, missing = [], [], [], []
-            for s in c["template"]["sections"]:
-                for it in s["items"]:
-                    cond = it.get("show_if")
-                    if cond and (c["responses"].get(cond["item_id"]) or {}).get("state") not in cond["states"]:
-                        continue
-                    resp = c["responses"].get(it["id"])
-                    entry = {"item_id": it["id"], "question": it["text"], "section": s["title"]}
-                    if not resp:
-                        missing.append({**entry, "required": it.get("required", False)})
-                    elif resp["state"] == "positive":
-                        pos.append(
-                            {
-                                **entry,
-                                "value": resp.get("value"),
-                                "notes": resp.get("notes"),
-                                "source": resp.get("source"),
-                            }
-                        )
-                    elif resp["state"] == "negative":
-                        neg.append({**entry, "notes": resp.get("notes")})
-                    else:
-                        unk.append({**entry, "state": resp["state"], "notes": resp.get("notes")})
-            complaints.append(
-                {
-                    "complaint": c["complaint"],
-                    "template_id": c["template"]["id"],
-                    "template_version": c["template"]["version"],
-                    "relevant_positives": pos,
-                    "relevant_negatives": neg,
-                    "unknown_or_unassessed": unk,
-                    "no_response": missing,
-                    "incomplete_sections": [x["title"] for x in c["progress"]["sections"] if x["incomplete"]],
-                }
-            )
-        free_text = [c["label"] for c in enc["complaints"] if c["free_text"]]
-        entries = await repo.find(S.ENCOUNTER_HISTORY_ENTRIES, {"encounter_id": enc["id"], "status": "active"}, 1000)
-        by_domain: Dict[str, list] = {}
-        for e in entries:
-            by_domain.setdefault(e["domain"], []).append(
-                {"state": e["state"], "text": e.get("text"), "source": e["source"]}
-            )
-        vit_rows = await repo.find(
-            S.ENCOUNTER_VITALS, {"encounter_id": enc["id"], "status": "active"}, 1000, sort=[("captured_at", -1)]
-        )
-        latest: Dict[str, dict] = {}
-        for v in vit_rows:
-            latest.setdefault(
-                v["name"], {k: v.get(k) for k in ("name", "value", "value_2", "unit", "captured_at", "source")}
-            )
-        exam = await repo.find(
-            S.ENCOUNTER_FINDINGS, {"encounter_id": enc["id"], "category": "examination", "status": "active"}, 1000
-        )
-        pbp = await repo.find(
-            S.ENCOUNTER_OBSERVATIONS, {"encounter_id": enc["id"], "kind": "pulse_bp"}, 1, sort=[("revision", -1)]
-        )
-        return {
-            "pulse_bp_note": (pbp[0].get("note_text") or pbp[0].get("generated_note")) if pbp else None,
-            "presenting_complaint": enc.get("presenting_complaint"),
-            "free_text_complaints": free_text,
-            "setting": enc.get("setting"),
-            "encounter_at": enc.get("encounter_at"),
-            "context": enc.get("context"),
-            "complaints": complaints,
-            "past_medical_history": by_domain.get("past_medical", []),
-            "past_surgical_history": by_domain.get("past_surgical", []),
-            "medication_history": by_domain.get("medications", []),
-            "allergy_history": by_domain.get("allergies", []),
-            "family_history": by_domain.get("family", []),
-            "social_history": by_domain.get("social", []) + by_domain.get("personal", []),
-            "risk_factors": by_domain.get("risk_factors", []),
-            "pregnancy": by_domain.get("pregnancy", []),
-            "other_history": by_domain.get("other", []),
-            "history_domains_not_recorded": sorted(set(HISTORY_DOMAINS.__args__) - set(by_domain)),
-            "vitals_latest": list(latest.values()),
-            "vitals_not_recorded": sorted(set(VITAL_SPECS) - set(latest)),
-            "examination_findings": [{"system": f["key"], "text": f["detail"]} for f in exam],
-        }
-
-    def _fmt(v):
-        if isinstance(v, dict) and {"amount", "unit"} <= set(v):
-            a = v["amount"]
-            n = int(a) if a == int(a) else a
-            return f"{n} {v['unit'][:-1] if n == 1 else v['unit']}"
-        return ", ".join(map(str, v)) if isinstance(v, list) else str(v)
-
-    def deterministic_hpi(st: dict) -> str:
-        lines = []
-        for c in st["complaints"]:
-            pos = "; ".join(
-                f"{p['question']}: {_fmt(p['value']) if p['value'] is not None else 'present'}"
-                for p in c["relevant_positives"]
-            )
-            neg = ", ".join(n["question"] for n in c["relevant_negatives"])
-            unk = ", ".join(f"{u['question']} ({u['state'].replace('_', ' ')})" for u in c["unknown_or_unassessed"])
-            lines.append(
-                f"{c['complaint']}. Reported: {pos or 'none recorded'}."
-                + (f" Explicitly denied: {neg}." if neg else "")
-                + (f" Not known / not assessed: {unk}." if unk else "")
-                + (f" {len(c['no_response'])} question(s) have no response." if c["no_response"] else "")
-            )
-        if st["free_text_complaints"]:
-            lines.append("Additional complaints (free text): " + "; ".join(st["free_text_complaints"]) + ".")
-        return "\n".join(lines) or "No presenting-complaint history recorded."
-
     def ai_flags(text: str, st: dict) -> List[str]:
         flags = [f"contains interpretive phrase '{m.group(0)}'" for m in DIAG_PHRASES.finditer(text)]
         low = text.lower()
@@ -1123,11 +854,12 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
     @guard
     async def make_summary(eid: str, body: SummaryIn, repo: ClinicalRepo = Depends(repo_dep)):
         enc = await get_enc(repo, eid)
-        st = await structured_summary(repo, enc)
+        editable(enc)
+        st = await structured_summary(repo, engine, enc)
         hpi_det = deterministic_hpi(st)
         ai_text, ai_err, flags = None, None, []
         if body.use_ai:
-            _rate(repo.uid, "summary_ai", 10)
+            rate_limit(repo.uid, "summary_ai", 10)
             facts = {
                 "complaints": [
                     {
@@ -1151,7 +883,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
                 ai_err = "AI draft unavailable — deterministic summary shown"
         prev = await repo.find(S.HISTORY_SUMMARIES, {"encounter_id": eid}, 1, sort=[("version", -1)])
         version = (prev[0]["version"] + 1) if prev else 1
-        resp_ids = sorted(v["id"] for c in await checklists_for(repo, enc) for v in c["responses"].values())
+        resp_ids = sorted(v["id"] for c in await checklists_for(repo, engine, enc) for v in c["responses"].values())
         try:
             return await repo.insert(
                 S.HISTORY_SUMMARIES,
@@ -1171,6 +903,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
                     "status": "draft",
                     "source_response_ids": resp_ids,
                     "entered_by": repo.uid,
+                    **stamp(enc),
                 },
             )
         except DuplicateKeyError:
@@ -1226,6 +959,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
                     "clinician_text": body.clinician_text.strip(),
                     "status": "clinician_reviewed",
                     "entered_by": repo.uid,
+                    **stamp(enc),
                 },
             )
         except DuplicateKeyError:

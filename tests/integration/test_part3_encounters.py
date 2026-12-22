@@ -44,7 +44,8 @@ def ctx():
     mdb.user_sessions.insert_one(
         {"session_token": B_TOKEN, "user_id": B_UID, "expires_at": datetime.now(timezone.utc) + timedelta(hours=1)}
     )
-    before = {c: mdb[c].count_documents({}) for c in ("patients", "encounters", "documents", "ecg_studies")}
+    mine = {"owner_id": "user_demodoctor01"}  # other suites may write their own doctors' data meanwhile
+    before = {c: mdb[c].count_documents(mine) for c in ("patients", "encounters", "documents", "ecg_studies")}
     p = call(
         "POST", "/patients", json={"first_name": "Synthia", "last_name": "Testcase", "age": 52, "sex": "Female"}
     ).json()
@@ -370,7 +371,8 @@ def test_14_existing_features_still_work(ctx):
     legacy = call("POST", "/encounters", json={"patient_id": ctx["pid"]})
     assert legacy.status_code == 200
     mdb.encounters.delete_one({"id": legacy.json()["id"]})
-    after = {c: mdb[c].count_documents({}) for c in ("encounters", "documents", "ecg_studies")}
+    mine = {"owner_id": "user_demodoctor01"}
+    after = {c: mdb[c].count_documents(mine) for c in ("encounters", "documents", "ecg_studies")}
     assert after == {k: ctx["before"][k] for k in after}
 
 

@@ -10,6 +10,7 @@ from app.core.database import db
 from app.schemas.encounter_update import EncounterUpdate
 from app.schemas.request_bodies import EncounterBody
 from app.services.audit import log_audit
+from app.services.encounter_lock import ensure_unlocked, lock_info
 
 router = APIRouter()
 
@@ -54,7 +55,7 @@ async def get_encounter(eid: str, user: CurrentUser):
     if not e:
         raise HTTPException(status_code=404, detail="Encounter not found")
     p = await db.patients.find_one({"id": e["patient_id"]}, {"_id": 0})
-    return {"encounter": e, "patient": p}
+    return {"encounter": e, "patient": p, "lock": await lock_info(user["user_id"], eid)}
 
 
 @router.patch("/encounters/{eid}")
@@ -62,6 +63,7 @@ async def update_encounter(eid: str, body: EncounterUpdate, user: CurrentUser):
     e = await db.encounters.find_one({"id": eid, "owner_id": user["user_id"]}, {"_id": 0})
     if not e:
         raise HTTPException(status_code=404, detail="Encounter not found")
+    await ensure_unlocked(user["user_id"], eid)
     updates = body.changes()
     updates["updated_at"] = iso()
     await db.encounters.update_one({"id": eid}, {"$set": updates})
