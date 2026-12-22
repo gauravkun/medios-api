@@ -14,7 +14,8 @@ pytestmark = pytest.mark.unit
 KEYS = [
     "APP_ENV", "SEED_DEMO", "AUTO_MIGRATE", "MONGO_URL", "DB_NAME", "ANTHROPIC_API_KEY", "LLM_MODEL", "OCR_MODEL",
     "LLM_MAX_TOKENS", "GOOGLE_CLIENT_ID", "ADMIN_EMAILS", "CORS_ORIGINS", "CORS_ORIGIN_REGEX", "SIGNED_URL_SECRET",
-    "SIGNED_URL_TTL_SECONDS",
+    "SIGNED_URL_TTL_SECONDS", "VISION_PROVIDER_PRESCRIPTION", "VISION_PROVIDER_LAB_REPORT", "VISION_PROVIDER_ECG",
+    "MEDGEMMA_BASE_URL", "MEDGEMMA_API_KEY", "MEDGEMMA_MODEL", "MEDGEMMA_TIMEOUT_SECONDS", "MEDGEMMA_IMAGE_TOKENS",
 ]  # fmt: skip
 LONG = "k" * 40
 
@@ -166,3 +167,52 @@ def test_committed_profiles_hold_no_secrets_and_set_demo_data_correctly():
         assert not forbidden & {k.upper() for k in dotenv_values(f)}, f.name
     assert dotenv_values(st.ROOT_DIR / "config" / "profiles" / "development.env")["SEED_DEMO"] == "1"
     assert dotenv_values(st.ROOT_DIR / "config" / "profiles" / "production.env")["SEED_DEMO"] == "0"
+
+
+# --- document readers (ADR-032) ------------------------------------------------------------------------------
+def test_reader_defaults_need_no_medgemma_settings(env):
+    s = env.load()
+    assert s.vision_providers == {"prescription": "anthropic", "lab_report": "anthropic", "ecg": "anthropic"}
+    assert s.medgemma_model == "google/medgemma-2-E4B-it" and s.medgemma_image_tokens is None
+    env.set("MEDGEMMA_BASE_URL", "")
+    env.set("MEDGEMMA_IMAGE_TOKENS", "")
+    assert env.load().medgemma_base_url is None
+
+
+def test_medgemma_needs_a_url_and_the_message_names_the_task(env):
+    env.set("VISION_PROVIDER_ECG", "medgemma")
+    for url in (" ", "reader.test/v1", "ftp://reader.test"):
+        env.set("MEDGEMMA_BASE_URL", url)
+        with pytest.raises(ValidationError, match="MEDGEMMA_BASE_URL.*VISION_PROVIDER_ECG"):
+            env.load()
+    env.set("MEDGEMMA_BASE_URL", "http://127.0.0.1:8000/v1")
+    env.set("MEDGEMMA_IMAGE_TOKENS", "1120")
+    s = env.load()
+    assert s.vision_providers["ecg"] == "medgemma" and s.vision_providers["prescription"] == "anthropic"
+    assert s.medgemma_image_tokens == 1120
+
+
+def test_medgemma_must_use_https_in_production(env):
+    env.set("APP_ENV", "production")
+    env.set("SIGNED_URL_SECRET", LONG)
+    env.set("VISION_PROVIDER_LAB_REPORT", "medgemma")
+    env.set("MEDGEMMA_BASE_URL", "http://reader.test/v1")
+    with pytest.raises(ValidationError, match="must use https"):
+        env.load()
+    env.set("MEDGEMMA_BASE_URL", "https://reader.test/v1")
+    assert env.load().vision_providers["lab_report"] == "medgemma"
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("VISION_PROVIDER_ECG", "other"), ("MEDGEMMA_IMAGE_TOKENS", "300"), ("MEDGEMMA_TIMEOUT_SECONDS", "0")],
+)
+def test_bad_reader_settings_stop_startup(env, key, value):
+    env.set(key, value)
+    with pytest.raises(ValidationError):
+        env.load()
+
+
+def test_medgemma_key_is_never_printed(env):
+    env.set("MEDGEMMA_API_KEY", "reader-secret")
+    assert "reader-secret" not in repr(env.load())

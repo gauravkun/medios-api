@@ -1,24 +1,26 @@
 """Cardiology presentations and ECG analysis / review routes."""
 
 import asyncio
-import base64
+import re
 import uuid
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException
-from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import CurrentUser
+from app.api.routers.files import _owned_attachment
+from app.clinical.encounter_common import rate_limit
 from app.core.clock import iso
-from app.core.config import LLM_MODEL
+from app.core.config import logger
 from app.core.database import db
 from app.data import cardio_data
 from app.schemas.request_bodies import EcgAnalyzeBody, EcgReviewBody, EcgStructuredBody
 from app.services.ai import ai_generate, parse_json
 from app.services.audit import log_audit
 from app.services.encounter_lock import ensure_unlocked, lock_info
-from app.services.storage import get_object
+from app.services.pages import load_pages
 from app.services.usage import check_and_increment_usage
+from app.services.vision import read_image, reader_for
 
 router = APIRouter()
 
@@ -36,27 +38,44 @@ async def cardio_schema(pid: str, user: CurrentUser):
     return s
 
 
+def _tidy(parsed: Any) -> Optional[dict]:
+    """Model output is untrusted: the consensus and the safety net below crash, or read a text letter by letter, when
+    a model answers with null or text where a list or an object belongs. Lead names are picked out of such a text."""
+    if not isinstance(parsed, dict) or not parsed:
+        return None
+    if "ischemia" in parsed:
+        given = parsed["ischemia"]
+        ischemia = given if isinstance(given, dict) else {"summary": str(given)} if given else {}
+        for key in ("st_elevation_leads", "st_depression_leads", "t_inversion_leads"):
+            if not isinstance(ischemia.get(key) or [], list):
+                ischemia[key] = [x for x in cardio_data.ECG_LEADS if re.search(rf"\b{x}\b", str(ischemia[key]))]
+        parsed["ischemia"] = ischemia
+    for key in ("urgent_flags", "other_findings"):
+        if not isinstance(parsed.get(key) or [], list):
+            parsed[key] = [str(parsed[key])]
+    return parsed
+
+
 @router.post("/ecg/analyze")
 async def ecg_analyze(body: EcgAnalyzeBody, user: CurrentUser):
-    att = await db.attachments.find_one({"id": body.attachment_id, "owner_id": user["user_id"]}, {"_id": 0})
+    rate_limit(user["user_id"], "ecg_analyze", 10)
+    att = await _owned_attachment(body.attachment_id, user["user_id"])
     if not att:
         raise HTTPException(status_code=404, detail="ECG attachment not found")
-    if not att.get("content_type", "").startswith("image/"):
-        raise HTTPException(
-            status_code=400, detail="ECG analysis supports image uploads (JPG/PNG). Convert PDF pages to images."
-        )
     await ensure_unlocked(user["user_id"], body.encounter_id)
-    content, _ = await run_in_threadpool(get_object, att["storage_path"])
-    b64 = base64.b64encode(content).decode()
+    tracing = (await load_pages(att["storage_path"], allow_pdf=False)).pages[0]
+    reader = reader_for("ecg")
     await check_and_increment_usage(user, "ecg_analysis", enforce=False)
 
     async def _one_pass():
-        raw = await ai_generate(cardio_data.ECG_SYSTEM, cardio_data.ECG_USER, image_b64=b64, temperature=0)
-        return parse_json(raw)
+        raw = await read_image("ecg", cardio_data.ECG_SYSTEM, cardio_data.ECG_USER, tracing, vary=True)
+        return _tidy(parse_json(raw))
 
     # Multi-pass consensus: a general vision model is unstable read-to-read, so run it
     # 3× concurrently and merge (majority-vote rhythm, union ST-elevation leads, flag disagreement).
     results = await asyncio.gather(*[_one_pass() for _ in range(3)], return_exceptions=True)
+    for failed in (r for r in results if isinstance(r, BaseException)):
+        logger.warning("ECG reading pass failed: %s", type(failed).__name__)
     good = [r for r in results if isinstance(r, dict) and r]
     parsed, consensus = cardio_data.merge_ecg_passes(good)
     if not parsed:
@@ -82,11 +101,11 @@ async def ecg_analyze(body: EcgAnalyzeBody, user: CurrentUser):
         "clinician_interpretation": None,
         "clinician_structured": None,
         "review_status": "CLINICIAN_REVIEW_PENDING",
-        "model": LLM_MODEL,
+        "model": reader["model"],
         "analysis_version": "2.0-consensus",
         "provenance": {
             "generated_by": "AI_ECG_ANALYSIS",
-            "model": LLM_MODEL,
+            **reader,
             "passes": consensus.get("passes", 0),
         },
         "deleted_at": None,

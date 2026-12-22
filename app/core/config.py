@@ -29,6 +29,14 @@ LLM_MODEL = settings.llm_model
 OCR_MODEL = settings.effective_ocr_model
 LLM_MAX_TOKENS = settings.llm_max_tokens
 
+# Document reading (ADR-032): task -> provider. Used only by app/services/vision.py.
+VISION_PROVIDERS = settings.vision_providers
+MEDGEMMA_BASE_URL = (settings.medgemma_base_url or "").rstrip("/")
+MEDGEMMA_API_KEY = settings.medgemma_api_key.get_secret_value() if settings.medgemma_api_key else None
+MEDGEMMA_MODEL = settings.medgemma_model
+MEDGEMMA_TIMEOUT_SECONDS = settings.medgemma_timeout_seconds
+MEDGEMMA_IMAGE_TOKENS = settings.medgemma_image_tokens
+
 # Google sign-in: client ids (web, iOS, Android) whose ID tokens we accept.
 GOOGLE_CLIENT_IDS = settings.google_client_id
 
