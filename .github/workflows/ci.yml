@@ -19,7 +19,9 @@ jobs:
           [ -z "$files" ] || uv run ruff format --check $files
       - run: uv run mypy
       - run: uv run bandit -c pyproject.toml -r app server.py -q -ll
-      - run: uv run pip-audit --strict --skip-editable
+      # 2026-12-23: CVE-2026-137940 (pillow 13.0.0, ImageMath divide/modulo crash) has no fixed release and
+      # ImageMath is not used here. Drop the ignore as soon as pillow ships a fix.
+      - run: uv run pip-audit --strict --skip-editable --ignore-vuln CVE-2026-137940
       - run: uv run pytest tests/unit -m unit -n 0 --cov=app --cov-report=term-missing
   secrets:
     runs-on: ubuntu-latest
