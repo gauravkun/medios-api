@@ -101,6 +101,7 @@ def test_patch_history_exam_specialty_roundtrip(s, enc_general):
 
 
 # ---------------- Examination AI doc ----------------
+@pytest.mark.ai
 def test_generate_examination_success(s, enc_general):
     r = s.post(
         f"{BASE_URL}/api/documents/generate",
@@ -275,6 +276,7 @@ def test_create_pediatric_encounter(s, aarav_id):
 
 
 # ---------------- Regression: discharge_summary still works ----------------
+@pytest.mark.ai
 def test_discharge_summary_regression(s, enc_general):
     r = s.post(
         f"{BASE_URL}/api/documents/generate",

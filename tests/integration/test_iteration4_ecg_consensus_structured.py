@@ -159,6 +159,7 @@ def test_render_structured_note_inferior_territory():
 
 
 # ---------------- API: analyze consensus ----------------
+@pytest.mark.ai
 def test_ecg_analyze_returns_consensus(ecg_study):
     st = ecg_study
     for k in ("id", "ai_interpretation", "consensus", "suggested_history", "review_status"):
@@ -248,6 +249,7 @@ def test_ecg_review_still_works(s, ecg_study):
     assert d["review_status"] == "CLINICIAN_EDITED" and d["clinician_interpretation"] == "TEST_ edited read"
 
 
+@pytest.mark.ai
 def test_ecg_compare_still_works(s, ecg_study):
     r = s.post(f"{BASE_URL}/api/ecg/{ecg_study['id']}/compare", headers=AUTH, timeout=120)
     assert r.status_code == 200, r.text
@@ -284,6 +286,7 @@ def test_regression_documents_generate(s, rahul_id):
     assert (r.json().get("content") or "").strip()
 
 
+@pytest.mark.ai
 def test_regression_medications_extract(s):
     from PIL import Image, ImageDraw
 

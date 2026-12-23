@@ -5,5 +5,5 @@ format: ; uv run ruff format .
 types: ; uv run mypy
 security: ; uv run bandit -c pyproject.toml -r app server.py -q -ll && uv run pip-audit --strict --skip-editable
 test-unit: ; uv run pytest tests/unit -m unit -n 0
-test-int: ; uv run pytest -m integration -n 0
+test-int: ; uv run pytest tests/integration -m integration -n 0
 check: lint types security test-unit

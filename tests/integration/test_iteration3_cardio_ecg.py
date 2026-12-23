@@ -156,6 +156,7 @@ def test_generate_cardio_history_400_without_presentation(s, rahul_id):
     assert "presentation" in r.json().get("detail", "").lower()
 
 
+@pytest.mark.ai
 def test_generate_cardio_history_success_uppercase_no_fabrication(s, enc):
     r = s.post(
         f"{BASE_URL}/api/documents/generate",
@@ -301,6 +302,7 @@ def test_ecg_review_preserves_ai(s, ecg_study):
     assert updated["ai_interpretation"] == original_ai
 
 
+@pytest.mark.ai
 def test_cardio_history_includes_approved_ecg(s, enc):
     # ECG for this encounter is already CLINICIAN_CONFIRMED via previous test.
     r = s.post(
@@ -363,6 +365,7 @@ def test_regression_generate_chief_complaints(s, enc_regression):
     assert r.json()["type"] == "chief_complaints"
 
 
+@pytest.mark.ai
 def test_regression_generate_hopi(s, enc_regression):
     r = s.post(
         f"{BASE_URL}/api/documents/generate",
@@ -374,6 +377,7 @@ def test_regression_generate_hopi(s, enc_regression):
     assert r.json()["ai_generated"] is True
 
 
+@pytest.mark.ai
 def test_regression_generate_examination(s, enc_regression):
     r = s.post(
         f"{BASE_URL}/api/documents/generate",

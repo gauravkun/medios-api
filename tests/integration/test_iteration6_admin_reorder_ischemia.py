@@ -253,6 +253,7 @@ class TestIschemiaAndRegression:
         r = s.post(f"{BASE_URL}/api/ecg/{ctx['ecg_ids'][0]}/compare", headers=AUTH, timeout=90)
         assert r.status_code == 200 and r.json()["available"] is False
 
+    @pytest.mark.ai
     def test_documents_generate_hopi_unlimited(self, s, ctx):
         before = s.get(f"{BASE_URL}/api/usage", headers=AUTH).json()["usage"].get("ai_generation", 0)
         r = s.post(

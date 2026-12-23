@@ -206,6 +206,7 @@ def hopi_doc(s, encounter):
     return r.json()
 
 
+@pytest.mark.ai
 def test_generate_hopi_ai(hopi_doc):
     assert hopi_doc["ai_generated"] is True
     assert hopi_doc["provenance"]["model"] == "claude-sonnet-4-6"
@@ -213,6 +214,7 @@ def test_generate_hopi_ai(hopi_doc):
     assert len(hopi_doc["content"]) > 40
 
 
+@pytest.mark.ai
 def test_hopi_no_fabrication(hopi_doc):
     """Clinical safety: AI must not fabricate negatives/findings not in structured data."""
     txt = hopi_doc["content"].lower()
@@ -223,6 +225,7 @@ def test_hopi_no_fabrication(hopi_doc):
     assert not hits, f"AI fabricated negatives: {hits}\nContent: {hopi_doc['content']}"
 
 
+@pytest.mark.ai
 def test_list_documents(s, hopi_doc):
     r = s.get(f"{BASE_URL}/api/documents", headers=AUTH, timeout=30)
     assert r.status_code == 200
@@ -232,12 +235,14 @@ def test_list_documents(s, hopi_doc):
     assert all(d["type"] == "hopi" for d in r2.json())
 
 
+@pytest.mark.ai
 def test_get_document(s, hopi_doc):
     r = s.get(f"{BASE_URL}/api/documents/{hopi_doc['id']}", headers=AUTH, timeout=30)
     assert r.status_code == 200
     assert r.json()["content"] == hopi_doc["content"]
 
 
+@pytest.mark.ai
 def test_edit_document(s, hopi_doc):
     r = s.patch(
         f"{BASE_URL}/api/documents/{hopi_doc['id']}",
@@ -251,6 +256,7 @@ def test_edit_document(s, hopi_doc):
     assert d["version"] == 2
 
 
+@pytest.mark.ai
 def test_document_pdf(s, hopi_doc):
     r = s.get(f"{BASE_URL}/api/documents/{hopi_doc['id']}/pdf", headers=AUTH, timeout=60)
     assert r.status_code == 200
@@ -295,6 +301,7 @@ def test_upload_ok(uploaded_image):
     assert uploaded_image["id"]
 
 
+@pytest.mark.ai
 def test_ocr_extract(s, uploaded_image):
     r = s.post(
         f"{BASE_URL}/api/medications/extract", headers=JSON, json={"attachment_id": uploaded_image["id"]}, timeout=120
@@ -350,7 +357,7 @@ def test_usage(s):
     assert r.status_code == 200
     b = r.json()
     assert "usage" in b and "ai_limit" in b
-    assert b["ai_limit"] >= 10**8  # PRO plan
+    assert b["unlimited"] is True and b["ai_limit"] is None  # documents are unlimited (see TODO: usage limits)
 
 
 def test_subscription(s):

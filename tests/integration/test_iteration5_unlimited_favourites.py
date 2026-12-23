@@ -41,6 +41,7 @@ def test_usage_unlimited_shape(s):
     assert "period" in d
 
 
+@pytest.mark.ai
 def test_generate_hopi_unlimited_and_usage_tracked(s, rahul_id):
     before = s.get(f"{BASE_URL}/api/usage", headers=AUTH, timeout=30).json()["usage"].get("ai_generation", 0)
     print("ai_generation before:", before)

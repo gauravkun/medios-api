@@ -14,7 +14,7 @@ MediOS handles patient data. **Clinical safety and privacy outrank speed.** When
 | Types | `uv run mypy` |
 | Security | `uv run bandit -c pyproject.toml -r app server.py` and `uv run pip-audit` |
 | Unit tests (no DB) | `uv run pytest tests/unit -m unit -n 0` |
-| Integration tests (needs Mongo + running API) | `uv run pytest -m integration -n 0` |
+| Integration tests (needs Mongo + running API) | `uv run pytest tests/integration -m integration -n 0` |
 | Everything CI runs | `./tasks.ps1 check` |
 
 A change is not done until `check` passes locally. Never edit `addopts` in `pytest.ini` (see its comment); use `-n 0` for serial runs.
