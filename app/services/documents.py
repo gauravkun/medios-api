@@ -51,7 +51,8 @@ def build_structured_text(encounter, patient) -> str:
     parts = []
     p = patient or {}
     age = p.get("age") or "unknown age"
-    parts.append(f"PATIENT: {p.get('first_name', '')} {p.get('last_name', '') or ''}, {age} years, {p.get('sex', '')}")
+    # No name: this text goes to the AI provider, and redaction keeps a name such as "Rose" when it stands alone.
+    parts.append(f"PATIENT: {age} years, {p.get('sex', '')}")
     parts.append(f"ENCOUNTER: {encounter.get('encounter_type')} / {encounter.get('department')}")
     parts.append("\nCHIEF COMPLAINTS (structured):")
     for c in encounter.get("complaints", []):
@@ -91,6 +92,9 @@ def build_structured_text(encounter, patient) -> str:
             parts.append("DOCUMENTED RED FLAGS: " + "; ".join(flags))
     return "\n".join(parts)
 
+
+# For every prompt whose data went through app/clinical/redact.py.
+REMOVED_RULE = "[removed] stands for a deleted identifier: leave it out and never guess it."
 
 HOPI_SYSTEM = (
     "You are a clinical documentation assistant for physicians. You convert structured, "

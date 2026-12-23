@@ -9,6 +9,7 @@ from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import CurrentUser
+from app.clinical.redact import redact
 from app.core.clock import iso
 from app.core.config import LLM_MODEL
 from app.core.database import db
@@ -22,6 +23,7 @@ from app.services.documents import (
     DOC_TITLES,
     EXAM_SYSTEM,
     HOPI_SYSTEM,
+    REMOVED_RULE,
     build_structured_text,
     deterministic_chief_complaints,
     render_form,
@@ -31,6 +33,11 @@ from app.services.signed_links import signed_link, user_from_signed_link
 from app.services.usage import burst_ok, check_and_increment_usage
 
 router = APIRouter()
+
+
+async def _draft(system: str, task: str, data: str, patient: Optional[Dict[str, Any]]) -> str:
+    """The only way to the model from here: `data` goes without the patient's identifiers (ADR-030)."""
+    return await ai_generate(f"{system} {REMOVED_RULE}", f"{task}\n\n{redact(data, patient)}")
 
 
 @router.post("/documents/generate")
@@ -62,19 +69,19 @@ async def generate_document(body: GenerateBody, user: CurrentUser):
     if body.doc_type == "chief_complaints":
         content = deterministic_chief_complaints(e)
     elif body.doc_type == "hopi":
-        prompt = (
+        task = (
             "Generate the HISTORY OF PRESENTING ILLNESS as flowing clinical prose from the "
-            f"following structured data. Begin with the earliest complaint chronologically.\n\n{structured}"
+            "following structured data. Begin with the earliest complaint chronologically."
         )
-        content = await ai_generate(HOPI_SYSTEM, prompt)
+        content = await _draft(HOPI_SYSTEM, task, structured, p)
         ai_generated, model = True, LLM_MODEL
     elif body.doc_type == "full_history":
-        prompt = (
+        task = (
             "Generate a FULL CLINICAL HISTORY note (Chief Complaints, HOPI, and any documented "
             "past/personal history) from the structured data below. Only include sections for which "
-            f"data was provided.\n\n{structured}"
+            "data was provided."
         )
-        content = await ai_generate(HOPI_SYSTEM, prompt)
+        content = await _draft(HOPI_SYSTEM, task, structured, p)
         ai_generated, model = True, LLM_MODEL
     elif body.doc_type == "examination":
         exam = render_form(FORM_SCHEMAS["examination"], e.get("examination") or {})
@@ -82,19 +89,19 @@ async def generate_document(body: GenerateBody, user: CurrentUser):
         vitals_txt = "\n".join(f"  - {k}: {v}" for k, v in vitals.items() if v)
         if not exam and not vitals_txt:
             raise HTTPException(status_code=400, detail="No examination findings documented yet.")
-        prompt = f"Generate a professional EXAMINATION note.\n\nVITALS:\n{vitals_txt}\n\nEXAMINATION FINDINGS:\n{exam}"
-        content = await ai_generate(EXAM_SYSTEM, prompt)
+        findings = f"VITALS:\n{vitals_txt}\n\nEXAMINATION FINDINGS:\n{exam}"
+        content = await _draft(EXAM_SYSTEM, "Generate a professional EXAMINATION note.", findings, p)
         ai_generated, model = True, LLM_MODEL
     elif body.doc_type == "progress_note":
-        prompt = f"Generate a concise daily PROGRESS NOTE in SOAP style from the documented data only.\n\n{structured}"
-        content = await ai_generate(HOPI_SYSTEM, prompt)
+        task = "Generate a concise daily PROGRESS NOTE in SOAP style from the documented data only."
+        content = await _draft(HOPI_SYSTEM, task, structured, p)
         ai_generated, model = True, LLM_MODEL
     elif body.doc_type == "discharge_summary":
-        prompt = (
+        task = (
             "Generate a DISCHARGE SUMMARY draft from the documented data only. Do not invent "
-            f"treatment given, investigations, or diagnoses.\n\n{structured}"
+            "treatment given, investigations, or diagnoses."
         )
-        content = await ai_generate(HOPI_SYSTEM, prompt)
+        content = await _draft(HOPI_SYSTEM, task, structured, p)
         ai_generated, model = True, LLM_MODEL
     elif body.doc_type == "cardiovascular_history":
         cardio = e.get("cardio") or {}
@@ -118,12 +125,9 @@ async def generate_document(body: GenerateBody, user: CurrentUser):
             if not read and ecg["review_status"] == "CLINICIAN_CONFIRMED":  # agreed with the reading as it was
                 read = (ecg.get("ai_interpretation") or {}).get("rapid_read")
             if read:
-                ecg_txt = f"\n\nCLINICIAN-APPROVED ECG INTERPRETATION:\n{read}"
-        prompt = (
-            f"Generate a CARDIOVASCULAR HISTORY note from the structured data below."
-            f"{ecg_txt}\n\nSTRUCTURED DATA:\n{structured}"
-        )
-        content = await ai_generate(CARDIO_SYSTEM, prompt)
+                ecg_txt = f"CLINICIAN-APPROVED ECG INTERPRETATION:\n{read}\n\n"
+        task = "Generate a CARDIOVASCULAR HISTORY note from the structured data below."
+        content = await _draft(CARDIO_SYSTEM, task, f"{ecg_txt}STRUCTURED DATA:\n{structured}", p)
         ai_generated, model = True, LLM_MODEL
     elif body.doc_type == "prescription":
         med_docs = (
