@@ -8,7 +8,7 @@ from fastapi import APIRouter
 from app.api.deps import CurrentUser
 from app.clinical import drafts
 from app.clinical.access import ClinicalRepo
-from app.core.clock import now_utc
+from app.core.clock import clinic_today
 from app.core.database import db
 
 router = APIRouter()
@@ -16,7 +16,7 @@ router = APIRouter()
 
 @router.get("/dashboard")
 async def dashboard(user: CurrentUser) -> dict[str, Any]:
-    today = {"$regex": f"^{now_utc().date().isoformat()}"}
+    today = clinic_today()
     mine = {"owner_id": user["user_id"], "deleted_at": None}
     # A heart workup opened from the hub belongs to its hub encounter, so it is not listed or counted by itself.
     earlier_form = {**mine, "clinical_encounter_id": None}
