@@ -16,7 +16,8 @@ from app.data import cardio_data
 from app.schemas.request_bodies import EcgAnalyzeBody, EcgReviewBody, EcgStructuredBody
 from app.services.ai import ai_generate, parse_json
 from app.services.audit import log_audit
-from app.services.ecg_text import is_blank, leads_in, says_nothing
+from app.services.ecg_leads import leads_in
+from app.services.ecg_text import is_blank, says_nothing
 from app.services.encounter_lock import ensure_unlocked, lock_info
 from app.services.pages import load_pages
 from app.services.usage import check_and_increment_usage
@@ -48,7 +49,7 @@ def _tidy(parsed: Any) -> Optional[dict]:
         ischemia = given if isinstance(given, dict) else {"summary": str(given)} if given else {}
         for key in ("st_elevation_leads", "st_depression_leads", "t_inversion_leads"):
             if key in ischemia:
-                ischemia[key] = leads_in(ischemia[key])
+                ischemia[key] = leads_in(ischemia[key], key)
         parsed["ischemia"] = ischemia
     for key in ("urgent_flags", "other_findings"):
         if parsed.get(key):

@@ -11,7 +11,9 @@ Design principles (per product spec):
 import re
 from collections import Counter
 
-from app.services.ecg_text import ECG_LEADS, mentions
+from app.services.ecg_leads import leads_in
+from app.services.ecg_text import mentions
+from app.services.ecg_wordings import ECG_LEADS, LEAD, REGION, plain, spell_out
 
 # ---- field builders ----
 
@@ -652,7 +654,7 @@ _SUGGESTED_RULES = [
     ),
     (
         "long_qt",
-        ["prolong", "long qt", "qtc"],
+        ["prolonged qt", "long qt"],
         "Prolonged QT",
         [
             "Syncope",
@@ -678,8 +680,6 @@ _SUGGESTED_RULES = [
     (
         "prior_mi",
         [
-            "q wave",
-            "q-wave",
             "prior infarct",
             "prior mi",
             "st elevation",
@@ -705,20 +705,11 @@ _SUGGESTED_RULES = [
 ]
 
 
-_STE_HINTS = (
-    "st elevation",
-    "st-elevation",
-    "st elevated",
-    "ste in",
-    "stemi",
-    "st segment elevation",
-    "j-point elevation",
-    "tombstone",
-)
+# mentions() knows the other ways to say these: "ST segments are elevated", "STE", "J point elevation", "T waves inverted".
+_STE_HINTS = ("st elevation", "stemi", "tombston")
 _ISCH_HINTS = (
+    "nstemi",
     "st depression",
-    "st-depression",
-    "t-wave inversion",
     "t wave inversion",
     "ischemi",
     "ischaemi",
@@ -726,6 +717,29 @@ _ISCH_HINTS = (
     "wellens",
     "de winter",
 )
+_SENTENCE = re.compile(r"[;\n]|\.(?!\d)")
+_PLACE_OR_SIZE = re.compile(
+    r"\b(?:V[1-6]|aV[RLF]|II|III|leads? I|(?:antero|infero|postero|anterior|inferior|lateral|posterior|septal lead)\w*)\b"
+    r"|\d ?mm\b",
+    re.I,
+)
+
+
+# On a tracing that could not be assessed ST elevation counts only with a place or a size.
+_PLACED = re.compile(rf"{_PLACE_OR_SIZE.pattern}|{REGION.pattern}|\bin I\b|\d ?mV\b", re.I)
+
+
+def _about(name: str, text: object) -> str:
+    """The text of a field that is all about one thing, with its name in each sentence: "elevated in V2" under ST."""
+    # " / " stands between what different readings wrote: a "no" before it does not deny what comes after it.
+    apart = re.sub(r"(?<!\bST) / (?!T\b)", "; ", str(text or ""))
+    return "; ".join(f"{name}: {part}" for part in _SENTENCE.split(apart) if part.strip())
+
+
+def _unusual_inversions(isch: dict) -> list:
+    """T-wave inversion in aVR is normal, and so is V1 when no other lead has it."""
+    leads = [lead for lead in isch.get("t_inversion_leads") or [] if lead != "aVR"]
+    return [] if leads == ["V1"] else leads
 
 
 def enforce_ischemia_safety(interp: dict):
@@ -741,16 +755,19 @@ def enforce_ischemia_safety(interp: dict):
     isch = interp.get("ischemia") or {}
     ste_leads = isch.get("st_elevation_leads") or []
     std_leads = isch.get("st_depression_leads") or []
-    ti_leads = isch.get("t_inversion_leads") or []
+    ti_leads = _unusual_inversions(isch)
     territory = str(isch.get("territory") or "").strip()
-    # free-text signal (only counts if ST segments were actually assessable)
     # Joined as sentences, so a "no" at the end of one field does not cancel a finding in the next.
-    texts = [interp.get(k) for k in ("st_segments", "t_waves", "rapid_read")] + list(interp.get("other_findings") or [])
-    text_blob = ". ".join(str(x) for x in texts if x).lower()
+    texts = [_about("ST", interp.get("st_segments")), _about("T wave", interp.get("t_waves")), interp.get("rapid_read")]
+    texts.append(interp.get("reciprocal_changes"))
+    text_blob = ". ".join(
+        str(x) for x in texts + _every([interp], "other_findings") + _every([interp], "observations") if x
+    )
     # In the summary the word "ischemia" alone proves nothing ("ischemia unlikely"); a named change does.
-    summary = str(isch.get("summary") or "").lower()
+    summary = str(isch.get("summary") or "")
     summary_hints = [h for h in _ISCH_HINTS if not h.startswith("isch")]
-    assessable = isch.get("assessable", True)
+    assessable = isch.get("assessable") is not False
+    stated = [s for s in _SENTENCE.split(f"{text_blob}. {summary}") if assessable or _PLACED.search(s)]
 
     def _has(*found: str) -> bool:
         return any(mentions(flag, found) for flag in current)
@@ -761,9 +778,9 @@ def enforce_ischemia_safety(interp: dict):
             f"ST elevation in {', '.join(str(l) for l in ste_leads)}{terr} — features "
             "concerning for acute myocardial injury; immediate clinician assessment required"
         )
-        if not _has("st elevation"):
+        if not any("st elevation" in plain(flag) for flag in current if _has("st elevation")):
             flags.insert(0, msg)
-    elif assessable and mentions(f"{text_blob}. {summary}", _STE_HINTS) and not _has("st elevation"):
+    elif mentions(". ".join(stated), _STE_HINTS) and not _has("st elevation"):
         flags.insert(
             0,
             "ST elevation described on this ECG — features concerning for acute "
@@ -789,21 +806,97 @@ def enforce_ischemia_safety(interp: dict):
     return interp
 
 
+def _number(value: object) -> float | None:
+    """72, "72" and "72 bpm" as 72. A rate of 0 is a value: asystole."""
+    found = None if isinstance(value, bool) else re.search(r"\d+(?:\.\d+)?", str(value))
+    return float(found[0]) if found else None
+
+
+def _in_ms(value: object) -> float | None:
+    """0.52 (seconds) as 520. An interval of 0 is not a measurement."""
+    found = _number(value) or None
+    return round(found * 1000) * 1.0 if found and found < 1 else found
+
+
+# A text is judged part by part: what is normal in one part does not make another one normal.
+_PART = re.compile(
+    rf"[;\n]|\.(?!\d)|,(?!\s*(?:and )?{LEAD.pattern})|\b(?:but|with)\b|(?=\bwithout\b|\bno [a-z])"
+    r"|\band (?=(?:normal|narrow)\b|(?:pr|qrs|qtc?)\b[^,;]{0,20}\d)",
+    re.I,
+)
+_CALLED = re.compile(  # "Q wave in III, normal variant" is one part: "Q wave in III (normal variant)"
+    r"[,–-] ?((?:a )?(?:normal|physiolog\w+|insignificant|(?:not|non)[- ]?(?:signif|patholog)\w*|not met)(?: variant| finding)?)"
+    r"\s*(?=$|[,;.])",
+    re.I,
+)
+
+
+def _parts(text: str) -> list[str]:
+    return [part for part in dict.fromkeys(p.strip() for p in _PART.split(_CALLED.sub(r" (\1)", text))) if part]
+
+
+# "Normal" and "small" have to be said of the Q waves: "normal rhythm and Q waves in II, III, aVF" is a finding.
+_NORMAL_Q = re.compile(
+    r"\b(?:normal|physiolog\w+|small|tiny|(?<!deep )narrow|septal(?!.*\bV[1-3])|insignificant|non-?patholog\w+)"
+    r"(?: (?!with|and|sinus|rhythm|axis)\w+){0,2} q\b"
+    r"|\bq\b.{0,120}(?:physiolog|insignificant|\b(?:not|non)[- ]?(?:signif|patholog)"
+    r"|(?:\b(?:is|are)|:|(?:\band|[(–-])(?! ?\w+ (?:in|elsewhere|lateral)\b)) ?(?:small|normal)\b"
+    r"(?! (?:sinus|rhythm|axis|rate|pr|qrs|qtc?|st|[prt][- ]waves?|interval)))",
+    re.I,
+)
+_Q_WAVE = ("q wave", "q-wave", "q in")
+_NO_PATHOLOGICAL_Q = re.compile(
+    r"\b(?:patholog\w+|abnormal|significant) q[- ]waves?:? (?:(?:are|is) )?(?:absent|none|nil|no"
+    r"|not (?:seen|present|identified|noted|evident))(?: in any leads?)?"
+    r"(?=\s*(?:$|[.;\n]))",
+    re.I,
+)
+_Q_PLACE = re.compile(
+    rf"{_PLACE_OR_SIZE.pattern}|{REGION.pattern}|\bq[- ]waves?:? (?:(?:are|is) )?(?:present|seen|noted)\b", re.I
+)
+_QTC = re.compile(  # "QTc 520 ms", "QTc 0.52 s", "QTc was 410, now 520 ms"
+    r"\b(?:qtc|corrected qt|qt corrected)(?:[^\d<≤.;]|approx\.|ca\.){0,40}(0\.\d{1,3}|\d{3})(?!\d)"
+    r"(?:(?:[^\d.;]{0,12}\b(?:to|now|today)\b[^\d.;]{0,12}| ?[-–] ?)(0\.\d{1,3}|\d{3})(?!\d))?",
+    re.I,
+)
+
+
+def _abnormal_q_waves(text: str) -> bool:
+    """Q waves count when they are called abnormal, or have a place and are not called normal, small or septal."""
+    # The name of the field is not a finding when the sentence itself names the Q waves.
+    text = _NO_PATHOLOGICAL_Q.sub(" ", text)
+    sentences = (re.sub(r"^\W*q waves:(?=.*\bq\b)", "", s, flags=re.I) for s in _SENTENCE.split(spell_out(text)))
+    return any(
+        mentions(s, ("patholog", "abnormal", "significant q", "deep q", "wide q", "deep and wide"))
+        or any(_Q_PLACE.search(p) and not _NORMAL_Q.search(p) and mentions(p, _Q_WAVE) for p in _parts(s))
+        for s in sentences
+        if mentions(s, _Q_WAVE)
+    )
+
+
 def suggested_history_from_ecg(interp: dict):
     """Given an ECG interpretation dict, return targeted history suggestions."""
     if not interp:
         return []
     isch = interp.get("ischemia") or {}
-    keys = ("rhythm", "st_segments", "t_waves", "q_waves", "qt_ms", "qtc_ms", "conduction", "rapid_read")
-    texts = [interp.get(k) for k in keys] + [isch.get("summary"), isch.get("territory")]
+    names = {"st_segments": "ST", "t_waves": "T wave", "q_waves": "Q waves"}
+    # " / " stands between what different readings wrote: a "no" before it does not deny what comes after it.
+    apart = {key: str(interp.get(key) or "").replace(" / ", "; ") for key in ("q_waves", "conduction")}
+    texts: list = [_about(name, apart.get(key, interp.get(key))) for key, name in names.items()]
+    texts += [interp.get(key) for key in ("rhythm", "conduction", "rapid_read")] + [apart["conduction"]]
+    texts += [isch.get("summary"), isch.get("territory")]
     texts += list(interp.get("other_findings") or []) + list(interp.get("urgent_flags") or [])
+    texts += [f"QTc {interp['qtc_ms']}"] if isinstance(interp.get("qtc_ms"), str) else []
     blob = ". ".join(str(x) for x in texts if x)  # as sentences: a "no" in one field does not cancel the next
-    if isch.get("st_elevation_leads") or isch.get("st_depression_leads") or isch.get("t_inversion_leads"):
+    if isch.get("st_elevation_leads") or isch.get("st_depression_leads") or _unusual_inversions(isch):
         blob += ". ischemia st elevation st depression."
+    if _abnormal_q_waves(blob):
+        blob += ". prior infarct."
     # QT numeric trigger
     out, seen = [], set()
-    qtc = interp.get("qtc_ms")
-    if isinstance(qtc, (int, float)) and qtc >= 470:
+    printed = re.sub(r"\bqt ?/ ?qtc\b[^\d.;]{0,12}\d{3} ?/ ?(?=\d{3})", "QTc ", blob, flags=re.I)  # "QT/QTc 440/540 ms"
+    measured = [interp.get("qtc_ms"), *(value for found in _QTC.findall(printed) for value in found if value)]
+    if any((_in_ms(value) or 0) >= 470 for value in measured):
         blob += ". prolonged qt."
     for key, kws, title, asks in _SUGGESTED_RULES:
         if key in seen:
@@ -830,24 +923,52 @@ ECG_COMPARE_SYSTEM = (
 # ---------------------------------------------------------------------------
 
 _RHYTHM_CLASSES = [
-    ("af", ["atrial fibrillation", "afib", "a-fib", "irregularly irregular"]),
-    ("flutter", ["atrial flutter", "flutter"]),
-    ("vt", ["ventricular tachycardia", "wide-complex tach", "wide complex tach", "vt"]),
-    ("vf", ["ventricular fibrillation", " vf"]),
-    ("svt", ["svt", "avnrt", "avrt", "supraventricular tach", "narrow-complex tach"]),
+    ("af", ["atrial fibrillation", "afib", "a-fib", "irregularly irregular", "af", "a fib", "atrial fib"]),
+    ("flutter", ["atrial flutter", "flutter", "aflutter", "afl"]),
+    (
+        "vt",
+        [
+            "ventricular tachycardia",
+            "wide-complex tach",
+            "wide complex tach",
+            "vt",
+            "nsvt",
+            "vtach",
+            "v-tach",
+            "v tach",
+        ],
+    ),
+    ("vf", ["ventricular fibrillation", "vf", "vfib", "v-fib", "v fib"]),
+    ("svt", ["svt", "psvt", "avnrt", "avrt", "supraventricular tach", "narrow-complex tach", "narrow complex tach"]),
     ("paced", ["paced", "pacemaker", "pacing"]),
-    ("avblock", ["av block", "heart block", "complete block", "mobitz", "third-degree", "3rd degree"]),
+    (
+        "avblock",
+        ["av block", "av-block", "chb", "heart block", "complete block", "mobitz", "third-degree", "3rd-degree"],
+    ),
     ("junctional", ["junctional"]),
-    ("sinus", ["sinus"]),
+    ("asystole", ["asystol"]),
+    ("idioventricular", ["idioventricular"]),
+    ("torsades", ["torsade"]),
+    ("atrial", ["ectopic atrial rhythm", "low atrial rhythm", "atrial tachycardia"]),
+    ("sinus", ["sinus", "nsr"]),
 ]
 
 
+_NO_RHYTHM = "not stated"
+_NO_ATRIAL_ACTIVITY = re.compile(
+    r"\b(?:no|without|nil|absent|absence of|missing|lack(?:s|ing| of)?)\b[^,;.]{0,40}?\b(?:p[- ]waves?|atrial activity)\b"
+    r"|\bp[- ]waves? (?:(?:are|is) )?(?:absent|missing|not (?:seen|visible|present|discernible|identifiable))\b",
+    re.I,
+)
+
+
 def _rhythm_class(rhythm: str) -> str:
-    r = (rhythm or "").lower()
+    # "No P waves" speaks for atrial fibrillation, so that "no" does not deny what comes after it.
+    r = _NO_ATRIAL_ACTIVITY.sub("", rhythm or "")
     for cls, kws in _RHYTHM_CLASSES:
-        if any(kw in r for kw in kws):
+        if mentions(r, kws):
             return cls
-    return "other"
+    return (rhythm or "").strip(" .").lower() or _NO_RHYTHM  # an unknown rhythm is only the same as itself
 
 
 _CHANGE_NAMES = {
@@ -858,15 +979,165 @@ _CHANGE_NAMES = {
 
 
 _QUALITY = ("GOOD", "ACCEPTABLE", "LIMITED", "NON_DIAGNOSTIC")  # best to worst
-_CONDUCTION = {
-    "complete heart block": ("complete heart block", "third-degree", "third degree", "3rd degree", "complete av block"),
-    "second-degree block": ("second-degree", "second degree", "2nd degree", "mobitz", "wenckebach"),
-    "first-degree block": ("first-degree", "first degree", "1st degree"),
+_CONDUCTION: dict[str, tuple[str, ...]] = {
+    "complete heart block": ("complete heart block", "third-degree", "3rd-degree", "complete av block"),
+    "high-grade AV block": ("high-grade", "high grade", "advanced av block"),
+    "second-degree block": (
+        "second-degree",
+        "2nd-degree",
+        "mobitz",
+        "wenckebach",
+        "2:1 av block",
+        "2:1 block",
+        "2:1 av conduction",
+        "2:1 conduction",
+    ),
+    "first-degree block": (
+        "first-degree",
+        "1st-degree",
+        "prolonged pr",
+        "pr prolong",
+        "pr interval prolong",
+        "long pr",
+        "pr interval long",
+    ),
+    "AV dissociation": ("dissociat",),
     "left bundle branch block": ("lbbb", "left bundle"),
-    "right bundle branch block": ("rbbb", "right bundle"),
+    "right bundle branch block": ("rbbb", "irbbb", "right bundle"),
+    "bifascicular block": ("bifascicular",),
+    "trifascicular block": ("trifascicular",),
     "fascicular block": ("fascicular", "hemiblock", "lafb", "lpfb"),
+    "conduction delay": ("conduction delay", "ivcd", "nivcd"),
     "pre-excitation": ("pre-excitation", "preexcitation", "delta wave", "wpw"),
 }
+_HYPERTROPHY: dict[str, tuple[str, ...]] = {
+    "left ventricular hypertrophy": ("lvh", "left ventricular hyp"),
+    "right ventricular hypertrophy": ("rvh", "right ventricular hyp"),
+}
+_NORMAL = (
+    r"normal(?:ly)?|none(?: \w+)?|nil|no|absent|negative|unremarkable|physiolog\w+|insignificant|(?:not|non)[- ]?(?:signif|patholog)\w*"
+    r"|not (?:present|seen|met|identified|noted|evident|prolonged|widened|delayed)"
+)
+# For each text field in which the readings are compared: its name, the kinds of finding with the words for them, the words
+# that call something normal, and other words that are a finding unless they are denied.
+# Elevation, depression and inversion are not in the lists: the leads and the flags are compared for them.
+_COMPARED: dict[str, tuple[str, dict[str, tuple[str, ...]], str, str]] = {
+    "st_segments": (
+        "ST segments",
+        {},
+        "isoelectric|(?:at )?baseline|flat",
+        "coved|coving|saddle|convex|concave|slurr|sagging|upsloping|downsloping|abnormal|nonspecific|non-specific|early repol",
+    ),
+    "t_waves": (
+        "T waves",
+        {},
+        r"upright|positive|concordant|(?:inverted|negative|biphasic) in (?:lead )?(?:avr|v1)(?:(?:,| and|/) v1)?(?! (?:and|to)|[-–,])",
+        "flattened|low amplitude|biphasic|peaked|tall|hyperacute|tented|notched|abnormal|nonspecific|non-specific|pseudonormal",
+    ),
+    "conduction": (
+        "conduction",
+        _CONDUCTION,
+        "intact|preserved|1:1|narrow|constant|regular|sinus",
+        "block|bbb|delay|prolong|wide|broad|aberra|escape|abnormal|defect|short|slow|pause|arrest|accessory|epsilon|axis deviation"
+        "|dropped|non-conducted|avb|chb|lahb|lphb|paced|pacing|increased|osborn|rsr'|notched|fragment|variable|retrograde",
+    ),
+    "p_waves": (
+        "P waves",
+        {},
+        "upright|present|visible|seen|regular|before|preced\\w+|1:1|consistent|constant|sinus|identifiable|uniform|monomorphic"
+        "|positive|one (?:p[- ]wave )?(?:per|before|for)|(?:inverted|negative|biphasic) in (?:lead )?(?:avr|v1)(?! (?:and|to)|[-–])",
+        "retrograde|inverted in i|inverted in lead i|peaked|tall|notched|bifid|p mitrale|p pulmonale|dissociat|abnormal"
+        "|biphasic|flutter|ectopic|enlarge|variable|unrelated|march|independent|sawtooth|saw-tooth|multifocal|morphologies|hidden|buried"
+        "|after the qrs|following the qrs|not related|no relation|blocked|non-conducted|wide|low atrial|paced|pacing|irregular",
+    ),
+    "q_waves": (
+        "Q waves",
+        {},
+        "septal|small|tiny|narrow",
+        "patholog|abnormal|significant|deep|wide|broad|loss of|poor r|borderline|prominent|evolving|s1q3",
+    ),
+    "hypertrophy": (
+        "hypertrophy",
+        _HYPERTROPHY,
+        "no criteria met",
+        "hypertroph|enlarge|abnormal|strain|lae|rae|tall r|dominant r|deep s|bvh|hcm|p mitrale|high voltage|high qrs voltage"
+        "|increased voltage|low voltage|criteria met|voltage positive",
+    ),
+}
+_SAYS_NOTHING = re.compile(  # words that can stand next to "normal", and numbers: "PR 160 ms"
+    r"\b(?:[pq]|pr|qrs|qtc?|av|\w+ventricular|waves?|complex(?:es)?|intervals?|durations?|width|conduction|voltages?|criteria"
+    r"|index|morphology|axis|amplitude|contour|variant|findings?|limits|range|ms|msec|sec|s|mm|in|on|at|and|or|is|are|of|for"
+    r"|the|an?|within|each|every|one|per|only|both|all|other|there|otherwise|clear(?:ly)?|grossly|appears?|approximately"
+    r"|about|elsewhere|throughout|present|seen|noted"
+    rf"|leads?|{LEAD.pattern}|{REGION.pattern})\b|(?<![\w:/.])\d{{1,4}}(?:\.\d+)?(?:ms|mm|s)?\b(?![:/])",
+    re.I,
+)
+_NO_P_WAVES = re.compile(  # not "no retrograde P waves" or "no P wave enlargement"
+    r"\b(?:no|without|absent|absence of|lack of|loss of) (?:(?:visible|clear|clearly|discernible|identifiable|definite|distinct"
+    r"|consistent|organi[sz]ed|obvious|recogni[sz]able|regular|true|sinus|apparent|evident) )*p[- ]waves?\b"
+    r"(?! (?:abnormal|enlarge|notch|peak|morpholog|inver|widen|broad|dilat))|\breplaced\b"
+    r"|\bp[- ]waves?:? (?:(?:are|is|were) )?(?:none|nil|no\W*$|absent|lost|missing"
+    r"|not (?:\w+ )?(?:seen|visible|present|identif\w+|discernible))",
+    re.I,
+)
+_NO_AV_CONDUCTION = re.compile(
+    r"\bno (?:av|atrioventricular) conduction\b(?! \w)|\bav conduction (?:is )?absent\b", re.I
+)
+_HYPERTROPHIES = r"(?:[lr]vh|(?:(?:left|right|ventricular|atrial) )*(?:hypertrophy|enlargement))"
+_NO_HYPERTROPHY = re.compile(  # "LVH or RVH not seen" denies both
+    rf"\b(?:criteria for )?{_HYPERTROPHIES}(?:(?: and | or |/){_HYPERTROPHIES})*:? (?:criteria )?(?:(?:is|are|was|were) )?"
+    r"(?:not (?:met|seen|present|identified|evident|fulfilled)|absent)\b",
+    re.I,
+)
+_ODD = re.compile(  # said of a field that is normal in most readings, this is a finding
+    r"\bnot (?:normal|assessable|1:1|before|every|conducted|always)\b|\bcannot\b|\bunable\b|\bunrelated\b", re.I
+)
+# How far two readings may be apart
+_MEASURED = {"rate_bpm": ("heart rate", 15, "bpm"), "qtc_ms": ("QTc", 30, "ms")}
+
+
+def _content(key: str, text: str) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """What a text says, in a form that can be compared: the findings it names (none when all is normal), other words that it
+    does not call normal, and numbers. Two readings disagree when the findings differ. The rest only has to stay visible: a
+    word this code does not know may be one more way to say normal."""
+    name, kinds, normal, words = _COMPARED[key]
+    text = (text if key in ("conduction", "hypertrophy") else _about(name, text)).lower()
+    only: set[str] = set()
+    if key == "p_waves":
+        text = re.sub(r"\b(?:negative|inverted) in (?:(?:avr|v1)(?:,| and|,? or) (?=i))?", "inverted in ", text)
+        only = {"no P waves"} if _NO_P_WAVES.search(text) or mentions(text, ("fibrillat",)) else only
+    elif key == "q_waves":
+        text = _NO_PATHOLOGICAL_Q.sub(" ", text)
+        only = {"Q waves", *leads_in(text)} if _abnormal_q_waves(text) else only
+    elif key == "conduction" and _NO_AV_CONDUCTION.search(text):
+        only = {"no AV conduction"}
+    elif key == "hypertrophy":
+        text = _NO_HYPERTROPHY.sub(" ", text)
+        only = {"hypertrophy"} if re.fullmatch(r"\W*(?:yes|present)\W*", text) else only
+    if only:
+        return frozenset(only), frozenset(), frozenset()
+    hints = [*words.split("|"), *(hint for found in kinds.values() for hint in found)]
+    stated = [hint for hint in hints if hint in text and mentions(text, (hint,))]
+    unusual: list[str] = []
+    measured: list[str] = []
+    for part in (parts := [p for p in _parts(text) if p != f"{name.lower()}:"]):
+        left = re.sub(rf"\b(?:{normal}|{_NORMAL})(?!\w)", " ", part)
+        named = [hint for hint in hints if re.search(rf"(?<![a-z]){re.escape(hint)}", left)]
+        if named or re.search(rf"\((?:{_NORMAL})(?: variant| finding)?\)$", part):
+            if any(hint in stated for hint in named):
+                unusual.append(part)
+        elif re.search(r"\w", _SAYS_NOTHING.sub(" ", left)):
+            unusual.append(part)  # words this code does not know
+        elif left == part and re.search(r"\d|\b[pq]\b", re.sub(LEAD.pattern, "", part)):
+            (measured if re.search(r"\d", part) else unusual).append(part)
+    if key == "conduction" and len(measured) == 1 and len(parts) > 1:
+        unusual += measured  # "PR 280 ms, normal QRS": the interval that is not called normal is picked out
+    found = frozenset(kind for kind, hints in kinds.items() if mentions(text, hints))
+    # "Biphasic in V1" is normal: a stated word counts only when its part is not called normal.
+    said = {hint for hint in stated if any(hint in part for part in unusual)} | {
+        hit[0].lower() for hit in _ODD.finditer(text)
+    }
+    return found or frozenset(said), frozenset(unusual), frozenset(measured)
 
 
 def _grade(p: dict) -> str:
@@ -890,6 +1161,9 @@ def _ischemia(p: dict) -> dict:
     return p.get("ischemia") or {}
 
 
+_ALL_COMPARED = "rhythm|heart rate|P waves|Q waves|ST and T changes|QTc|conduction|hypertrophy|urgent flags".split("|")
+
+
 def merge_ecg_passes(passes):
     """Merge N parsed ECG interpretations into one consensus interpretation + metadata.
     Returns (primary_interpretation, consensus_meta). What any pass saw is kept; where the passes differ, the note says so."""
@@ -903,7 +1177,8 @@ def merge_ecg_passes(passes):
     # rhythm majority vote (coarse class)
     classes = [_rhythm_class(p.get("rhythm", "")) for p in passes]
     ctr = Counter(classes)
-    top_class, top_count = ctr.most_common(1)[0]
+    stated = Counter(cls for cls in classes if cls != _NO_RHYTHM) or ctr
+    top_class, top_count = stated.most_common(1)[0]
     if top_count == n:
         rhythm_agreement = "unanimous"
     elif top_count > n / 2:
@@ -952,12 +1227,43 @@ def merge_ecg_passes(passes):
     for key in ("other_findings", "limitations"):
         if found := _every(passes, key):
             primary[key] = found
-    blocks: dict[frozenset, list[str]] = {}
-    for p in passes:
-        said = ". ".join(_every([p], "conduction"))
-        blocks.setdefault(frozenset(k for k, h in _CONDUCTION.items() if mentions(said, h)), []).append(said)
-    if len(blocks) > 1:
-        primary["conduction"] = " / ".join(said for said in (max(b, key=len) for b in blocks.values()) if said)
+    differences = []
+    worded = []  # fields whose texts differ in words that are no known finding
+    for key, (label, *_) in _COMPARED.items():
+        groups: dict[tuple[frozenset, frozenset, frozenset], list[str]] = {}
+        for p in passes:
+            said = ". ".join(_every([p], key))
+            groups.setdefault(_content(key, said), []).append(said)
+        if len(groups) > 1:
+            longest = [(max(texts, key=len), len(texts)) for texts in groups.values()]
+            primary[key] = " / ".join(said for said, _ in longest if said)
+        if len({found for found, *_ in groups}) > 1:
+            kinds = ", ".join(f"{said or 'nothing written'}×{count}" for said, count in longest)
+            differences.append(f"the passes differ on {label} ({kinds})")
+        elif len({unusual for _, unusual, _ in groups}) > 1:
+            worded.append(label)
+    for key, (label, apart, unit) in _MEASURED.items():
+        # A rate of 0 is asystole, but no interval lasts 0 ms.
+        read = [_number(p.get(key)) if key == "rate_bpm" else _in_ms(p.get(key)) for p in passes]
+        values = sorted(v for v in read if v is not None)
+        if not values:
+            continue
+        far_apart = values[-1] - values[0] > apart
+        shown = read[next(i for i, p in enumerate(passes) if p is primary)]
+        if far_apart or shown is None:
+            middle = values[len(values) // 2]  # what most of three readings say, the higher one of two
+            if key == "rate_bpm":  # a rate has to fit the rhythm that is shown
+                fitting = [v for v, cls in zip(read, classes) if v is not None and cls == top_class]
+                if len(values) > 2 and middle in fitting:
+                    shown = middle
+                elif shown is None and fitting:
+                    shown = fitting[0]
+            else:
+                shown = middle
+        if shown != _number(primary.get(key)):
+            primary[key] = int(shown) if shown is not None and shown.is_integer() else shown
+        if far_apart or shown is None:
+            differences.append(f"the passes differ on {label} ({', '.join(f'{v:g}' for v in values)} {unit})")
 
     split_votes = {key: counted for key, counted in votes.items() if any(v < n for v in counted.values())}
     note_bits = []
@@ -977,9 +1283,8 @@ def merge_ecg_passes(passes):
         note_bits.append(f"something urgent was reported in only {alarmed} of {n} passes")
     if 0 < could_not < n:
         note_bits.append(f"{could_not} of {n} passes could not assess the tracing or its ST segments")
-    if len(blocks) > 1:
-        kinds = ", ".join(f"{' and '.join(sorted(k)) or 'no block named'}×{len(b)}" for k, b in blocks.items())
-        note_bits.append(f"the passes differ on conduction ({kinds})")
+    note_bits += differences
+    other_words = f" The wording differs on {', '.join(worded)}: every wording is shown." if worded else ""
 
     meta = {
         "passes": n,
@@ -988,10 +1293,11 @@ def merge_ecg_passes(passes):
         "ste_leads_votes": dict(votes["st_elevation_leads"]),
         "std_leads_votes": dict(votes["st_depression_leads"]),
         "ti_leads_votes": dict(votes["t_inversion_leads"]),
+        "worded_differently": worded,
         "disagreement": bool(note_bits),
-        "note": "AI passes disagreed — review the tracing carefully: " + "; ".join(note_bits) + "."
+        "note": "AI passes disagreed — review the tracing carefully: " + "; ".join(note_bits) + "." + other_words
         if note_bits
-        else f"AI passes were consistent across {n} reads (rhythm, ST and T changes, conduction, urgent flags).",
+        else f"AI passes were consistent across {n} reads ({', '.join(f for f in _ALL_COMPARED if f not in worded)}).{other_words}",
     }
     return primary, meta
 

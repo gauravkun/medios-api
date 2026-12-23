@@ -163,10 +163,26 @@ One reader service with a provider per task, so MedGemma can replace Claude by c
   `items_unread`, so the doctor fills them in. Names are compared as whole words, every page with every other. Numbers are kept as printed ("13.50").
 - ECG: three readings are merged. ST elevation, ST depression, T-wave inversion, urgent flags, other findings and
   limitations that any reading reported are kept, with the worst image quality of the three. `consensus.disagreement` is true,
-  and `consensus.note` says why, when the readings differ on the rhythm, those changes, the flags, conduction, or on
-  whether the tracing could be assessed. ST segments that most readings could not assess are `assessable: false`.
-- The free wording of a reading is searched for ST elevation and ischaemic changes too (`app/services/ecg_text.py`). A denied
-  finding raises no flag ("No ST elevation, ST depression or T-wave inversion"); where the wording leaves doubt, it does.
+  and `consensus.note` says why, when the readings differ on the kind of rhythm, the heart rate (by more than 15 bpm), the
+  QTc (by more than 30 ms), the leads with ST or T changes, whether anything is urgent, a finding in `p_waves`, `q_waves`,
+  `st_segments`, `t_waves`, `conduction` or `hypertrophy` ("not assessable" counts as one), or on whether the tracing could
+  be assessed. ST segments that most readings could not assess are `assessable: false`.
+- A rhythm the code has no class for is the same only as itself: "Asystole" against "Idioventricular rhythm" is a
+  disagreement. A reading that names no rhythm does not decide which one is shown.
+- In those six fields, texts that say different things are shown side by side, separated by " / ". When they differ only in
+  words the code does not know as a finding, or in one interval that is picked out ("PR 280 ms, normal QRS"), that is no
+  disagreement: the note says "The wording differs on ...", leaves the field out of the consistent ones, and
+  `consensus.worded_differently` lists the names of these fields. PR and QRS times given there only as numbers are shown but
+  not compared; `pr_ms` and `qrs_ms` are those of one reading.
+- The heart rate shown belongs to the rhythm shown; 0 is a valid rate (asystole). If only a reading with another rhythm gave
+  a rate, `rate_bpm` is null and the note names that rate.
+- The free wording of a reading (`st_segments`, `t_waves`, `rapid_read`, `reciprocal_changes`, `other_findings`,
+  `ischemia.summary` and the step-by-step notes in `observations`) is searched for ST elevation, acute myocardial infarction and ischaemic changes too
+  (`app/services/ecg_text.py`). A denied finding ("No ST elevation, ST depression or T-wave inversion") or an old infarct
+  raises no flag; where the wording leaves doubt ("ST elevation cannot be excluded"), it does. T-wave inversion only in aVR,
+  V1 or both is normal, unless the text calls it new, deep, marked or abnormal, or gives its depth in mm. A finding that was
+  absent on an earlier tracing is not denied for this one. ST elevation stated with a lead, a region (anterior, inferior,
+  septal, widespread, all leads) or a size in mm or mV is flagged even when `assessable` is false.
 - `PATCH /ecg/{id}/structured` with no values at all takes the clinician's reading back: no values, no text, and the study
   waits for review again (a rejected one stays rejected).
 - `POST /ecg/analyze` uses the ECG provider and records which provider and model read the tracing. If the encounter was

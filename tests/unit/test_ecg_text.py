@@ -15,7 +15,8 @@ from app.api.routers import documents  # noqa: E402
 from app.api.routers.ecg import _tidy  # noqa: E402
 from app.data import cardio_data  # noqa: E402
 from app.schemas.request_bodies import GenerateBody  # noqa: E402
-from app.services.ecg_text import leads_in, says_nothing  # noqa: E402
+from app.services.ecg_leads import leads_in  # noqa: E402
+from app.services.ecg_text import says_nothing  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
