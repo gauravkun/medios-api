@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 from app.api.deps import CurrentUser
 from app.api.routers.files import _owned_attachment
 from app.clinical.encounter_common import rate_limit
+from app.clinical.redact import redact_all
 from app.core.clock import iso
 from app.core.config import logger
 from app.core.database import db
@@ -16,6 +17,7 @@ from app.data import cardio_data
 from app.schemas.request_bodies import EcgAnalyzeBody, EcgReviewBody, EcgStructuredBody
 from app.services.ai import ai_generate, parse_json
 from app.services.audit import log_audit
+from app.services.documents import REMOVED_RULE
 from app.services.ecg_leads import leads_in
 from app.services.ecg_text import is_blank, says_nothing
 from app.services.encounter_lock import ensure_unlocked, lock_info
@@ -172,11 +174,14 @@ async def ecg_compare(eid: str, user: CurrentUser):
         return {"available": False}
     import json as jj
 
+    patient = await db.patients.find_one({"id": cur["patient_id"], "owner_id": user["user_id"]}, {"_id": 0})
+    # The reader may have copied the name or number printed on a tracing into its texts (ADR-030).
+    before, now = (jj.dumps(redact_all(s.get("ai_interpretation") or {}, patient)) for s in (prev, cur))
     prompt = (
-        f"PREVIOUS ECG ({prev.get('created_at', '')[:16]}):\n{jj.dumps(prev.get('ai_interpretation') or {})}\n\n"
-        f"CURRENT ECG ({cur.get('created_at', '')[:16]}):\n{jj.dumps(cur.get('ai_interpretation') or {})}"
+        f"PREVIOUS ECG ({prev.get('created_at', '')[:16]}):\n{before}\n\n"
+        f"CURRENT ECG ({cur.get('created_at', '')[:16]}):\n{now}"
     )
-    raw = await ai_generate(cardio_data.ECG_COMPARE_SYSTEM, prompt)
+    raw = await ai_generate(f"{cardio_data.ECG_COMPARE_SYSTEM} {REMOVED_RULE}", prompt)
     parsed = parse_json(raw)
     if not isinstance(parsed, dict) or not parsed:
         parsed = {"changes": [], "summary": "Comparison could not be generated reliably."}
