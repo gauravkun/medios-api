@@ -10,10 +10,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import logging
 import os
 import re
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+log = logging.getLogger("knowledge.ingest")
 
 MAX_BYTES = 20 * 1024 * 1024
 MAX_PAGES = 600
@@ -164,7 +167,7 @@ async def extract(ext: str, data: bytes, ocr: Optional[Callable] = None) -> Dict
         pages = _docx_pages(data)
     else:
         pages = _text_pages(data.decode("utf-8"))
-    ocr_pages, ocr_failed = [], []
+    ocr_pages, ocr_failed, why = [], [], ""
     for p in pages:
         if p.get("png") is None:
             continue
@@ -179,12 +182,14 @@ async def extract(ext: str, data: bytes, ocr: Optional[Callable] = None) -> Dict
                     ocr_pages.append(p["page"])
                 else:
                     ocr_failed.append(p["page"])
-            except Exception:
+            except Exception as ex:  # one unreadable page must not lose the rest of the document
+                why = getattr(ex, "detail", None) or type(ex).__name__
+                log.warning("page %s could not be read: %s", p["page"], why)
                 ocr_failed.append(p["page"])
         p["png"] = None
     total = sum(len(t) for p in pages for t, _ in p["lines"]) + sum(len(t) for p in pages for t in p["tables"])
     if total == 0:
-        raise IngestError("No text could be extracted" + (" (scanned pages and OCR failed)" if ocr_failed else ""))
+        raise IngestError("No text could be extracted" + (" (scanned pages and OCR failed)" if ocr_failed else "") + (f": {why}" if why else ""))
     return {"pages": pages, "page_count": len(pages), "ocr_pages": ocr_pages, "ocr_failed_pages": ocr_failed,
             "char_count": total}
 

@@ -241,6 +241,21 @@ def test_guideline_logic_reads_the_reply(model):
     assert out["fields"]["duration"][0]["quote"] == quote and model.calls[0][0] == SONNET
 
 
+def test_unread_scanned_page_says_why():
+    import asyncio
+    import fitz
+    from clinical import knowledge_ingest as KI
+    pdf = fitz.open()
+    page = pdf.new_page()
+    page.insert_image(page.rect, stream=png())
+
+    async def no_credit(_png):
+        raise ai_client.AINotConfigured("The Anthropic account is out of credit.")
+
+    with pytest.raises(KI.IngestError, match="out of credit"):
+        asyncio.run(KI.extract(".pdf", pdf.tobytes(), no_credit))
+
+
 # ---------------- who may spend the owner's credit ----------------
 def ai_routes(client, who):
     aid = upload(client, who=who)

@@ -47,14 +47,18 @@ Everything else works without a key; AI features then answer "AI is not set up o
 
 ### Moving notes to MedGemma
 Any server that speaks the OpenAI-style `/v1/chat/completions` format works (Ollama, llama.cpp, vLLM). With Ollama on the
-same machine, run `ollama pull medgemma2` and add to `.env`:
+same machine, run `ollama pull medgemma2:e4b` (the small version) and add to `.env`:
 ```
 AI_NOTES_BASE_URL=http://localhost:11434/v1
-AI_NOTES_MODEL=medgemma2
+AI_NOTES_MODEL=medgemma2:e4b
 ```
-Restart, then run `check_ai.py` again. Give the model a context window of at least 16,000 tokens
-(`OLLAMA_CONTEXT_LENGTH=16384`), or long histories can be cut without warning. To go back to Claude, remove both lines.
-ECGs and photos stay on Claude: Google has not evaluated MedGemma 2 on ECGs.
+Restart, then run `check_ai.py` again. To go back to Claude, remove both lines.
+
+- Give the model a context window of at least 16,000 tokens (`OLLAMA_CONTEXT_LENGTH=16384`), or long histories can be cut
+  without warning.
+- As a guide to speed, the small version (5.7 GB) wrote a short note in about 14 seconds on a 4-core server without a
+  graphics card. Longer notes take longer; anything over 3 minutes is reported as an error.
+- ECGs and photos stay on Claude: Google has not evaluated MedGemma 2 on ECGs.
 
 ## Uploaded files
 Photos and documents are stored in MongoDB (`files.files` and `files.chunks`), so back up the database to back them up.
