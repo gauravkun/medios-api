@@ -30,7 +30,7 @@ MEDGEMMA = "medgemma2"
 EFFORT = "medium"
 NOTE_TOKENS = 16000       # includes the model's own thinking
 CLINICAL_TOKENS = 32000   # guideline extraction returns long JSON
-TIMEOUT = 180.0           # seconds; also covers a home computer writing a note without a GPU
+TIMEOUT = 180.0           # seconds; also long enough for a small self-hosted model without a GPU
 MAX_EDGE = 2576           # Claude shrinks anything larger, so sending more only costs time
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_PIXELS = 100_000_000
@@ -177,12 +177,19 @@ async def _ask_notes_server(system: str, prompt: str) -> AIReply:
             res = await client.post(
                 f"{notes_server()}/chat/completions", headers={"Authorization": f"Bearer {key}"} if key else {},
                 json={"model": model, "stream": False, "max_tokens": NOTE_TOKENS,
+                      # MedGemma 2 thinks before writing unless told not to: minutes per note without a GPU.
+                      # Ollama and llama.cpp read the first switch, vLLM the second.
+                      "reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": False},
                       "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]})
         if res.status_code in (429, 503):
             raise AIBusy()
         res.raise_for_status()
         choice = res.json()["choices"][0]
         text, finish = choice["message"]["content"], choice.get("finish_reason")
+    except httpx.TimeoutException as ex:
+        logger.error("notes server took longer than %.0f s", TIMEOUT)
+        raise AIUnavailable("The notes AI server took too long to answer. It may need a faster computer or a "
+                            "smaller model.") from ex
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as ex:
         logger.error("notes server failed: %s", type(ex).__name__)
         raise AIUnavailable("The notes AI server could not be reached or returned an error. "

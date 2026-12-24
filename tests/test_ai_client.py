@@ -79,6 +79,8 @@ def notes_server(monkeypatch):
         fake.requests.append((req, json.loads(req.content)))
         if fake.status == "down":
             raise httpx.ConnectError("refused")
+        if fake.status == "slow":
+            raise httpx.ReadTimeout("too slow")
         return httpx.Response(fake.status, json=fake.reply)
 
     monkeypatch.setenv("AI_NOTES_BASE_URL", "http://notes.local:11434/v1/")
@@ -197,6 +199,20 @@ def test_notes_server_needs_no_anthropic_key(notes_server, monkeypatch):
     assert req.headers["authorization"] == "Bearer local-key"
     assert body["model"] == "medgemma2" and body["stream"] is False
     assert body["messages"] == [{"role": "system", "content": "SYS"}, {"role": "user", "content": "PROMPT"}]
+
+
+def test_notes_server_is_told_not_to_think_first(notes_server):
+    """MedGemma 2 thinks by default, which took minutes on a CPU for a one-line note."""
+    run(ai.write_note("sys", "facts"))
+    body = notes_server.requests[0][1]
+    assert body["reasoning_effort"] == "none" and body["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_slow_notes_server_is_reported_as_slow(notes_server):
+    notes_server.status = "slow"
+    with pytest.raises(ai.AIUnavailable) as e:
+        run(ai.write_note("sys", "facts"))
+    assert "took too long" in e.value.detail
 
 
 def test_notes_server_does_not_take_over_images(notes_server, claude):
