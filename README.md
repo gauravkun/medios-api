@@ -56,7 +56,7 @@ Restart, then run `check_ai.py` again. To go back to Claude, remove both lines.
 
 - Give the model a context window of at least 16,000 tokens (`OLLAMA_CONTEXT_LENGTH=16384`), or long histories can be cut
   without warning.
-- As a guide to speed, the small version (5.7 GB) wrote a short note in about 14 seconds on a 4-core server without a
+- As a guide to speed, the small version (6.6 GB on Ollama) wrote a short note in about 14 seconds on a 4-core server without a
   graphics card. Longer notes take longer; anything over 3 minutes is reported as an error.
 - ECGs and photos stay on Claude: Google has not evaluated MedGemma 2 on ECGs.
 

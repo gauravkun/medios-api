@@ -146,7 +146,7 @@ def test_no_key(monkeypatch):
     for call in (ai.write_note("s", "p"), ai.ask_clinical("s", "p")):
         with pytest.raises(ai.AINotConfigured) as e:
             run(call)
-        assert e.value.status == 503 and "ANTHROPIC_API_KEY" in e.value.detail
+        assert e.value.status == 503 and "not set up" in e.value.detail
 
 
 @pytest.mark.parametrize("stop,exc", [("refusal", ai.AIDeclined), ("max_tokens", ai.AIIncomplete),
