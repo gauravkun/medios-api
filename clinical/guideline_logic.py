@@ -127,7 +127,7 @@ async def extract(ai: Callable, syndrome: str, pages: Dict[int, str], nums: List
     prompt = (f"Guideline: {doc_label}\nSyndrome: {spec['title']}\nFields: {json.dumps(FIELDS)}\n"
               f"Return JSON exactly shaped like: {json.dumps(schema)} plus \"covered\": true/false (does the text cover this syndrome?).\n\n"
               + _page_block(pages, nums))
-    data = _json(await ai(EXTRACT_SYS, prompt, None, 0))
+    data = _json((await ai(EXTRACT_SYS, prompt)).text)
     out, dropped = {}, 0
     for f in FIELDS:
         keep = []
@@ -160,7 +160,7 @@ async def compare(ai: Callable, syndrome: str, chief_fields: Dict[str, list], pa
     prompt = (f"Syndrome: {spec['title']}\nFields: {json.dumps(FIELDS)}\nChief guideline logic map: {json.dumps(icmr)}\n"
               f"Answer with JSON keys exactly as in this example (page = number only): {json.dumps(example)}\n"
               f"Hospital guideline: {doc_label}\n\n" + _page_block(pages, nums))
-    data = _json(await ai(COMPARE_SYS, prompt, None, 0))
+    data = _json((await ai(COMPARE_SYS, prompt)).text)
     diffs, dropped = [], 0
     for d in data.get("differences") or []:
         f = d.get("field")

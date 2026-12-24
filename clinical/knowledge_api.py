@@ -77,7 +77,7 @@ class Ctx:
 
 
 def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, put_object: Callable,
-                           get_object: Callable, ocr: Optional[Callable]) -> APIRouter:
+                           get_object: Callable, page_reader_for: Callable) -> APIRouter:
     r = APIRouter(prefix="/clinical/knowledge", tags=["clinical-knowledge"])
     tasks: set = set()
 
@@ -172,7 +172,7 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
     @r.get("/meta")
     async def meta(c: Ctx = Depends(ctx_dep)):
         return {"statuses": K_STATES, "entities": list(ENTITIES), "can_review": c.reviewer, "is_admin": c.admin,
-                "retrieval": KS.status(), "ocr_available": ocr is not None,
+                "retrieval": KS.status(), "ocr_available": await page_reader_for(c.uid) is not None,
                 "allowed_upload_types": sorted(KI.ALLOWED), "max_upload_mb": KI.MAX_BYTES // 1024 // 1024}
 
     @r.get("/reviewers")
@@ -217,7 +217,7 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
         src = await db[S.EVIDENCE_SOURCES].find_one({"id": doc["source_id"]}, {"_id": 0})
         try:
             data, _ = await asyncio.to_thread(get_object, doc["storage_path"])
-            ex = await KI.extract(doc["ext"], data, ocr)
+            ex = await KI.extract(doc["ext"], data, await page_reader_for(doc.get("created_by")))
             chunks = KI.chunk(ex)
             if not chunks:
                 raise KI.IngestError("Extraction produced no chunks")

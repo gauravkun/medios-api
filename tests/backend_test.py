@@ -184,7 +184,7 @@ def hopi_doc(s, encounter):
 
 def test_generate_hopi_ai(hopi_doc):
     assert hopi_doc["ai_generated"] is True
-    assert hopi_doc["provenance"]["model"] == "claude-sonnet-4-6"
+    assert hopi_doc["provenance"]["model"] == os.environ.get("AI_NOTES_MODEL", "claude-haiku-5-5")
     assert hopi_doc["provenance"]["generated_by"] == "AI_GENERATION"
     assert len(hopi_doc["content"]) > 40
 

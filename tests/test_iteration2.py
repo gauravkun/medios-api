@@ -101,7 +101,7 @@ def test_generate_examination_success(s, enc_general):
     d = r.json()
     assert d["type"] == "examination"
     assert d["ai_generated"] is True
-    assert d["provenance"]["model"] == "claude-sonnet-4-6"
+    assert d["provenance"]["model"] == os.environ.get("AI_NOTES_MODEL", "claude-haiku-5-5")
     txt = d["content"].lower()
     # Non-fabrication: undocumented systems (GI, CNS, MSK) should NOT be described as normal
     forbidden = ["abdomen soft, non-tender", "cns intact", "no focal deficit",

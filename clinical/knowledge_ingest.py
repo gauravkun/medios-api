@@ -8,7 +8,6 @@ Extracted text is NEVER treated as verified knowledge: documents stay draft unti
 """
 from __future__ import annotations
 import asyncio
-import base64
 import hashlib
 import io
 import os
@@ -173,7 +172,7 @@ async def extract(ext: str, data: bytes, ocr: Optional[Callable] = None) -> Dict
             ocr_failed.append(p["page"])
         else:
             try:
-                txt = (await ocr(base64.b64encode(p["png"]).decode())).strip()
+                txt = (await ocr(p["png"])).strip()
                 if txt and txt.upper() != "[NO TEXT]":
                     p["lines"] = [(ln.strip(), _is_heading(ln)) for ln in txt.splitlines() if ln.strip()]
                     p["ocr"] = True
@@ -249,11 +248,7 @@ OCR_SYSTEM = ("You are an OCR engine. Transcribe ALL text on this document page 
               "or add anything. If the page has no readable text reply exactly [NO TEXT].")
 
 
-def make_ocr(api_key: str) -> Callable:
-    async def ocr(png_b64: str) -> str:
-        from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
-        chat = LlmChat(api_key=api_key, session_id=f"ocr-{uuid.uuid4().hex[:8]}",
-                       system_message=OCR_SYSTEM).with_model("gemini", "gemini-3-flash-preview")
-        resp = await chat.send_message(UserMessage(text="Transcribe this page.", file_contents=[ImageContent(image_base64=png_b64)]))
-        return resp if isinstance(resp, str) else str(resp)
+def make_ocr(ask: Callable) -> Callable:
+    async def ocr(png: bytes) -> str:
+        return (await ask(OCR_SYSTEM, "Transcribe this page.", image=png)).text
     return ocr

@@ -113,7 +113,7 @@ class ReviewIn(Strict):
 
 
 def build_guideline_router(db, get_current_user: Callable, is_admin: Callable, ai: Callable, put_object: Callable,
-                           schedule_processing: Callable) -> APIRouter:
+                           schedule_processing: Callable, check_ai_access: Callable) -> APIRouter:
     r = APIRouter(prefix="/clinical", tags=["clinical-guidelines"])
     tasks: set = set()
 
@@ -274,7 +274,7 @@ def build_guideline_router(db, get_current_user: Callable, is_admin: Callable, a
                 try:
                     ex = await GL.extract(ai, k, pages, nums, doc["title"])
                 except Exception as e:
-                    await job_step(jid, {"syndrome": k, "result": f"AI extraction failed: {type(e).__name__}"})
+                    await job_step(jid, {"syndrome": k, "result": f"AI extraction failed: {getattr(e, 'detail', None) or type(e).__name__}"})
                     continue
                 if not any(ex["fields"].values()):
                     await job_step(jid, {"syndrome": k, "result": f"not covered by {label} document (no verifiable items)",
@@ -300,6 +300,7 @@ def build_guideline_router(db, get_current_user: Callable, is_admin: Callable, a
     @r.post("/guidelines/chief/generate")
     async def generate_chief(body: GenIn, c: dict = Depends(me)):
         need(c["reviewer"], "Knowledge reviewer or administrator permission required")
+        check_ai_access(c["user"])
         bad = [k for k in (body.syndromes or []) if k not in GL.SYNDROMES]
         if bad:
             raise HTTPException(422, f"Unknown syndromes: {bad}")
@@ -457,7 +458,7 @@ def build_guideline_router(db, get_current_user: Callable, is_admin: Callable, a
                 try:
                     cmp = await GL.compare(ai, k, chief["fields"], pages, nums, doc["title"])
                 except Exception as e:
-                    await job_step(jid, {"syndrome": k, "result": f"AI comparison failed: {type(e).__name__}"})
+                    await job_step(jid, {"syndrome": k, "result": f"AI comparison failed: {getattr(e, 'detail', None) or type(e).__name__}"})
                     continue
                 items = [{**d, "id": str(uuid.uuid4()), "decision": "pending"} for d in cmp["differences"]]
                 await db[DIFFS].update_many({"org_id": doc["org_id"], "syndrome_key": k, "status": "open"}, {"$set": {"status": "replaced"}})
@@ -476,6 +477,7 @@ def build_guideline_router(db, get_current_user: Callable, is_admin: Callable, a
     @r.post("/guidelines/hospital/compare")
     async def compare(body: CompareIn, c: dict = Depends(me)):
         need(c["org_admin"], "Only a hospital admin can compare guidelines")
+        check_ai_access(c["user"])
         doc = await db[S.KNOWLEDGE_DOCUMENTS].find_one({"id": body.document_id, "org_id": c["org"]["id"]}, {"_id": 0, "storage_path": 0})
         if not doc:
             raise HTTPException(404, "Hospital document not found")

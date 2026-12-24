@@ -1,13 +1,13 @@
 from fastapi import FastAPI, APIRouter, Depends, HTTPException, Header, UploadFile, File, Query
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo.errors import PyMongoError
 import os
 import io
 import uuid
-import base64
 import logging
 import asyncio
 from pathlib import Path
@@ -19,8 +19,10 @@ import requests
 from pydantic import BaseModel
 
 from seed_data import get_complaint_docs, get_form_schemas, FORM_SCHEMAS, DEPARTMENTS, ENCOUNTER_TYPES
+import ai_client
 import cardio_data
 import clinical
+from file_store import FileMissing, FileStore
 import json as _json
 
 ROOT_DIR = Path(__file__).parent
@@ -33,7 +35,7 @@ mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY")
+EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY")  # only to read files uploaded before the move to MongoDB
 EMERGENT_AUTH_BASE = "https://demobackend.emergentagent.com/auth/v1/env"
 
 # Admin whitelist comes ONLY from configuration (ADMIN_EMAILS env var, comma-separated).
@@ -46,7 +48,7 @@ if not ADMIN_EMAILS:
 def is_admin(user: dict) -> bool:
     return (user.get("role") or "").lower() == "admin" or (user.get("email") or "").lower() in ADMIN_EMAILS
 
-# ---- Object storage ----
+# ---- File storage: new files go to MongoDB; Emergent storage is read-only, for older files ----
 STORAGE_BASE = (os.environ.get("INTEGRATION_PROXY_URL") or "").strip() or "https://integrations.emergentagent.com"
 STORAGE_URL = STORAGE_BASE.rstrip("/") + "/objstore/api/v1/storage"
 APP_NAME = "medios"
@@ -63,23 +65,29 @@ def init_storage():
     return _storage_key
 
 
-def put_object(path: str, data: bytes, content_type: str) -> dict:
-    key = init_storage()
-    resp = requests.put(f"{STORAGE_URL}/objects/{path}",
-                        headers={"X-Storage-Key": key, "Content-Type": content_type}, data=data, timeout=120)
-    resp.raise_for_status()
-    return resp.json()
-
-
-def get_object(path: str):
+def _emergent_get(path: str):
     key = init_storage()
     resp = requests.get(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=60)
     resp.raise_for_status()
     return resp.content, resp.headers.get("Content-Type", "application/octet-stream")
 
 
+files = FileStore(db.delegate, legacy_get=_emergent_get if EMERGENT_LLM_KEY else None)
+put_object, get_object = files.put, files.get
+
+
 app = FastAPI(title="MediOS API")
 api = APIRouter(prefix="/api")
+
+
+@app.exception_handler(ai_client.AIError)
+async def _ai_error(request, ex: ai_client.AIError):
+    return JSONResponse({"detail": ex.detail}, status_code=ex.status)
+
+
+@app.exception_handler(FileMissing)
+async def _file_missing(request, ex: FileMissing):
+    return JSONResponse({"detail": "This file is no longer available. Please upload it again."}, status_code=404)
 
 
 def now_utc():
@@ -250,23 +258,25 @@ class EcgAnalyzeBody(BaseModel):
 
 @api.post("/ecg/analyze")
 async def ecg_analyze(body: EcgAnalyzeBody, user: dict = Depends(get_current_user)):
+    check_ai_access(user, photo=True)
     att = await db.attachments.find_one({"id": body.attachment_id, "owner_id": user["user_id"]}, {"_id": 0})
     if not att:
         raise HTTPException(status_code=404, detail="ECG attachment not found")
     if not att.get("content_type", "").startswith("image/"):
         raise HTTPException(status_code=400, detail="ECG analysis supports image uploads (JPG/PNG). Convert PDF pages to images.")
     content, _ = await run_in_threadpool(get_object, att["storage_path"])
-    b64 = base64.b64encode(content).decode()
+    photo, _ = await run_in_threadpool(ai_client.prepare_image, content)
     await check_and_increment_usage(user, "ecg_analysis", enforce=False)
-
-    async def _one_pass():
-        raw = await ai_generate(cardio_data.ECG_SYSTEM, cardio_data.ECG_USER, image_b64=b64, temperature=0)
-        return _parse_json(raw)
 
     # Multi-pass consensus: a general vision model is unstable read-to-read, so run it
     # 3× concurrently and merge (majority-vote rhythm, union ST-elevation leads, flag disagreement).
-    results = await asyncio.gather(*[_one_pass() for _ in range(3)], return_exceptions=True)
-    good = [r for r in results if isinstance(r, dict) and r]
+    results = await asyncio.gather(*[ai_client.ask_clinical(cardio_data.ECG_SYSTEM, cardio_data.ECG_USER, image=photo)
+                                     for _ in range(3)], return_exceptions=True)
+    replies = [r for r in results if isinstance(r, ai_client.AIReply)]
+    if not replies:  # an outage says nothing about the tracing, so report it and save nothing
+        raise results[0]
+    model = ", ".join(sorted({r.model for r in replies}))
+    good = [p for p in (_parse_json(r.text) for r in replies) if isinstance(p, dict) and p]
     parsed, consensus = cardio_data.merge_ecg_passes(good)
     if not parsed:
         parsed = {
@@ -289,9 +299,9 @@ async def ecg_analyze(body: EcgAnalyzeBody, user: dict = Depends(get_current_use
         "clinician_interpretation": None,
         "clinician_structured": None,
         "review_status": "CLINICIAN_REVIEW_PENDING",
-        "model": "claude-sonnet-4-6",
+        "model": model,
         "analysis_version": "2.0-consensus",
-        "provenance": {"generated_by": "AI_ECG_ANALYSIS", "model": "claude-sonnet-4-6",
+        "provenance": {"generated_by": "AI_ECG_ANALYSIS", "model": model,
                        "passes": consensus.get("passes", 0)},
         "deleted_at": None,
         "created_at": iso(),
@@ -322,6 +332,7 @@ async def ecg_get(eid: str, user: dict = Depends(get_current_user)):
 
 @api.post("/ecg/{eid}/compare")
 async def ecg_compare(eid: str, user: dict = Depends(get_current_user)):
+    check_ai_access(user)
     cur = await db.ecg_studies.find_one({"id": eid, "owner_id": user["user_id"]}, {"_id": 0})
     if not cur:
         raise HTTPException(status_code=404, detail="ECG not found")
@@ -334,8 +345,8 @@ async def ecg_compare(eid: str, user: dict = Depends(get_current_user)):
     import json as jj
     prompt = (f"PREVIOUS ECG ({prev.get('created_at','')[:16]}):\n{jj.dumps(prev.get('ai_interpretation') or {})}\n\n"
               f"CURRENT ECG ({cur.get('created_at','')[:16]}):\n{jj.dumps(cur.get('ai_interpretation') or {})}")
-    raw = await ai_generate(cardio_data.ECG_COMPARE_SYSTEM, prompt, temperature=0)
-    parsed = _parse_json(raw) or {"changes": [], "summary": "Comparison could not be generated reliably."}
+    reply = await ai_client.ask_clinical(cardio_data.ECG_COMPARE_SYSTEM, prompt)
+    parsed = _parse_json(reply.text) or {"changes": [], "summary": "Comparison could not be generated reliably."}
     parsed["available"] = True
     parsed["previous_date"] = prev.get("created_at")
     await db.ecg_studies.update_one({"id": eid}, {"$set": {"comparison": parsed, "updated_at": iso()}})
@@ -650,18 +661,9 @@ async def update_encounter(eid: str, body: Dict[str, Any], user: dict = Depends(
 
 # ============================ AI HELPERS ====================================
 
-async def ai_generate(system_message: str, prompt: str, image_b64: Optional[str] = None,
-                      temperature: Optional[float] = None) -> str:
-    from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
-    chat = LlmChat(api_key=EMERGENT_LLM_KEY, session_id=f"medios-{uuid.uuid4().hex[:8]}",
-                   system_message=system_message).with_model("anthropic", "claude-sonnet-4-6")
-    if temperature is not None:
-        chat = chat.with_params(temperature=temperature)
-    kwargs = {"text": prompt}
-    if image_b64:
-        kwargs["file_contents"] = [ImageContent(image_base64=image_b64)]
-    resp = await chat.send_message(UserMessage(**kwargs))
-    return resp if isinstance(resp, str) else str(resp)
+async def _ai_note(system: str, prompt: str):
+    reply = await ai_client.write_note(system, prompt)
+    return reply.text, reply.model
 
 
 def _fmt_answer(field_id, value):
@@ -820,28 +822,23 @@ async def generate_document(body: GenerateBody, user: dict = Depends(get_current
     if body.doc_type in ai_types:
         # Unlimited document generation for all plans. We still record usage for admin
         # monitoring, and apply only a short-window burst guard to protect system resources.
-        if not _burst_ok(user["user_id"]):
-            raise HTTPException(status_code=429,
-                                detail="Too many documents in a short time. Please wait a moment and retry.")
+        check_ai_access(user)
         await check_and_increment_usage(user, "ai_generation", enforce=False)
 
     structured = build_structured_text(e, p)
-    ai_generated = False
-    model = None
+    model = None  # set only when an AI wrote the content
     med_docs = []
     if body.doc_type == "chief_complaints":
         content = deterministic_chief_complaints(e)
     elif body.doc_type == "hopi":
         prompt = ("Generate the HISTORY OF PRESENTING ILLNESS as flowing clinical prose from the "
                   f"following structured data. Begin with the earliest complaint chronologically.\n\n{structured}")
-        content = await ai_generate(HOPI_SYSTEM, prompt)
-        ai_generated, model = True, "claude-sonnet-4-6"
+        content, model = await _ai_note(HOPI_SYSTEM, prompt)
     elif body.doc_type == "full_history":
         prompt = ("Generate a FULL CLINICAL HISTORY note (Chief Complaints, HOPI, and any documented "
                   "past/personal history) from the structured data below. Only include sections for which "
                   f"data was provided.\n\n{structured}")
-        content = await ai_generate(HOPI_SYSTEM, prompt)
-        ai_generated, model = True, "claude-sonnet-4-6"
+        content, model = await _ai_note(HOPI_SYSTEM, prompt)
     elif body.doc_type == "examination":
         exam = render_form(FORM_SCHEMAS["examination"], e.get("examination") or {})
         vitals = e.get("vitals") or {}
@@ -850,17 +847,14 @@ async def generate_document(body: GenerateBody, user: dict = Depends(get_current
             raise HTTPException(status_code=400, detail="No examination findings documented yet.")
         prompt = (f"Generate a professional EXAMINATION note.\n\nVITALS:\n{vitals_txt}\n\n"
                   f"EXAMINATION FINDINGS:\n{exam}")
-        content = await ai_generate(EXAM_SYSTEM, prompt)
-        ai_generated, model = True, "claude-sonnet-4-6"
+        content, model = await _ai_note(EXAM_SYSTEM, prompt)
     elif body.doc_type == "progress_note":
         prompt = f"Generate a concise daily PROGRESS NOTE in SOAP style from the documented data only.\n\n{structured}"
-        content = await ai_generate(HOPI_SYSTEM, prompt)
-        ai_generated, model = True, "claude-sonnet-4-6"
+        content, model = await _ai_note(HOPI_SYSTEM, prompt)
     elif body.doc_type == "discharge_summary":
         prompt = ("Generate a DISCHARGE SUMMARY draft from the documented data only. Do not invent "
                   f"treatment given, investigations, or diagnoses.\n\n{structured}")
-        content = await ai_generate(HOPI_SYSTEM, prompt)
-        ai_generated, model = True, "claude-sonnet-4-6"
+        content, model = await _ai_note(HOPI_SYSTEM, prompt)
     elif body.doc_type == "cardiovascular_history":
         cardio = e.get("cardio") or {}
         if not cardio.get("presentation"):
@@ -876,8 +870,7 @@ async def generate_document(body: GenerateBody, user: dict = Depends(get_current
                        + (ecg.get("clinician_interpretation") or ai.get("rapid_read") or ""))
         prompt = (f"Generate a CARDIOVASCULAR HISTORY note from the structured data below."
                   f"{ecg_txt}\n\nSTRUCTURED DATA:\n{structured}")
-        content = await ai_generate(CARDIO_SYSTEM, prompt)
-        ai_generated, model = True, "claude-sonnet-4-6"
+        content, model = await _ai_note(CARDIO_SYSTEM, prompt)
     elif body.doc_type == "prescription":
         med_docs = await db.patient_medications.find(
             {"patient_id": e["patient_id"], "owner_id": user["user_id"], "deleted_at": None},
@@ -911,8 +904,8 @@ async def generate_document(body: GenerateBody, user: dict = Depends(get_current
         "title": DOC_TITLES.get(body.doc_type, "Document"),
         "content": content,
         "medications": med_docs,
-        "ai_generated": ai_generated,
-        "provenance": {"generated_by": "AI_GENERATION" if ai_generated else "SYSTEM",
+        "ai_generated": model is not None,
+        "provenance": {"generated_by": "AI_GENERATION" if model else "SYSTEM",
                        "model": model, "source_data_version": e.get("updated_at")},
         "patient_name": (f"{p.get('first_name','')} {p.get('last_name','') or ''}".strip() if p else ""),
         "version": 1,
@@ -1061,15 +1054,16 @@ class ExtractBody(BaseModel):
 
 @api.post("/medications/extract")
 async def extract_medications(body: ExtractBody, user: dict = Depends(get_current_user)):
+    check_ai_access(user, photo=True)
     att = await db.attachments.find_one({"id": body.attachment_id, "owner_id": user["user_id"]}, {"_id": 0})
     if not att:
         raise HTTPException(status_code=404, detail="Attachment not found")
     if not att.get("content_type", "").startswith("image/"):
         raise HTTPException(status_code=400, detail="OCR supports image attachments only")
     content, _ = await run_in_threadpool(get_object, att["storage_path"])
-    b64 = base64.b64encode(content).decode()
     await check_and_increment_usage(user, "ocr", enforce=False)
-    raw = await ai_generate(OCR_SYSTEM, "Extract all medications from this prescription image.", image_b64=b64)
+    raw = (await ai_client.ask_clinical(OCR_SYSTEM, "Extract all medications from this prescription image.",
+                                        image=content)).text
     import json
     text = raw.strip()
     if text.startswith("```"):
@@ -1135,10 +1129,8 @@ async def upload_file(file: UploadFile = File(...), patient_id: Optional[str] = 
     ct = file.content_type or "application/octet-stream"
     try:
         result = await run_in_threadpool(put_object, path, data, ct)
-    except requests.HTTPError as ex:
-        code = ex.response.status_code if ex.response is not None else 500
-        if code == 402:
-            raise HTTPException(status_code=402, detail="Storage limit reached.")
+    except PyMongoError as ex:
+        logger.error("upload failed: %s", ex)
         raise HTTPException(status_code=502, detail="Upload failed")
     rec = {
         "id": aid,
@@ -1217,19 +1209,49 @@ PLAN_LIMITS = {"FREE": 10 ** 9, "PRO": 10 ** 9, "CLINIC": 10 ** 9, "HOSPITAL": 1
 # Lightweight in-memory burst guard against runaway abuse (not a subscription cap).
 _BURST_WINDOW_SEC = 60
 _BURST_MAX = 30
+_BURST_MAX_PHOTOS = 10  # photo reads cost more
 _burst_hits: Dict[str, list] = {}
 
 
-def _burst_ok(user_id: str) -> bool:
+def _burst_ok(key: str, limit: int = _BURST_MAX) -> bool:
     import time
     now = time.time()
-    hits = [t for t in _burst_hits.get(user_id, []) if now - t < _BURST_WINDOW_SEC]
-    if len(hits) >= _BURST_MAX:
-        _burst_hits[user_id] = hits
+    hits = [t for t in _burst_hits.get(key, []) if now - t < _BURST_WINDOW_SEC]
+    if len(hits) >= limit:
+        _burst_hits[key] = hits
         return False
     hits.append(now)
-    _burst_hits[user_id] = hits
+    _burst_hits[key] = hits
     return True
+
+
+class AINotAllowed(ai_client.AIError):
+    status = 403
+    detail = "AI is turned off for the demo account. Please sign in with your own account."
+
+
+def may_use_ai(user: Optional[dict]) -> bool:
+    """The demo account's login token is public in this source code, so it may not spend the owner's AI credit
+    unless AI_ALLOW_DEMO is set (test servers)."""
+    if not user:
+        return False
+    is_demo = (user.get("email") or "").lower() == DEMO_EMAIL
+    return not is_demo or (os.environ.get("AI_ALLOW_DEMO") or "").strip().lower() in ("1", "true", "yes")
+
+
+def check_ai_access(user: dict, photo: bool = False) -> None:
+    """Call first in every endpoint that sends something to an AI model."""
+    if not may_use_ai(user):
+        raise AINotAllowed()
+    ok = _burst_ok(f"{user['user_id']}:photo", _BURST_MAX_PHOTOS) if photo else _burst_ok(user["user_id"])
+    if not ok:
+        raise HTTPException(status_code=429, detail="Too many AI requests in a short time. Please wait a minute and retry.")
+
+
+async def page_reader_for(user_id: Optional[str]):
+    """Reads scanned guideline pages for this user, or None when AI is not set up or they may not use it."""
+    user = await db.users.find_one({"user_id": user_id}, {"_id": 0}) if user_id else None
+    return _read_page if ai_client.clinical_ready() and may_use_ai(user) else None
 
 
 async def check_and_increment_usage(user, feature, enforce=True) -> bool:
@@ -1409,10 +1431,8 @@ async def startup():
             logger.info("Seeded %d complaints", len(docs))
     except Exception as ex:
         logger.warning("seed complaints: %s", ex)
-    try:
-        await run_in_threadpool(init_storage)
-    except Exception as ex:
-        logger.warning("storage init: %s", ex)
+    logger.info("AI: notes=%s (%s), clinical=%s (%s)", ai_client.notes_model(), "ready" if ai_client.notes_ready() else "not set up",
+                ai_client.clinical_model(), "ready" if ai_client.clinical_ready() else "not set up")
     try:
         await seed_demo()
     except Exception as ex:
@@ -1466,18 +1486,20 @@ async def shutdown():
 
 from clinical.encounter_api import build_router as _build_clinical_router  # noqa: E402
 
-api.include_router(_build_clinical_router(db, get_current_user, is_admin, ai_generate))
+api.include_router(_build_clinical_router(db, get_current_user, is_admin, ai_client.write_note, check_ai_access))
 from clinical.knowledge_api import build_knowledge_router as _build_knowledge_router  # noqa: E402
 from clinical.knowledge_ingest import make_ocr as _make_ocr  # noqa: E402
 
+_read_page = _make_ocr(ai_client.ask_clinical)
+
 _knowledge_router = _build_knowledge_router(db, get_current_user, is_admin, put_object, get_object,
-                                           _make_ocr(EMERGENT_LLM_KEY) if EMERGENT_LLM_KEY else None)
+                                           page_reader_for)
 api.include_router(_knowledge_router)
 from clinical.guideline_api import build_guideline_router as _build_guideline_router  # noqa: E402
 _S_KD = "knowledge_documents"
 
-api.include_router(_build_guideline_router(db, get_current_user, is_admin, ai_generate, put_object,
-                                           _knowledge_router.schedule_processing))
+api.include_router(_build_guideline_router(db, get_current_user, is_admin, ai_client.ask_clinical, put_object,
+                                           _knowledge_router.schedule_processing, check_ai_access))
 app.include_router(api)
 
 # Request-size limit for JSON clinical APIs (file upload has its own 15 MB limit).

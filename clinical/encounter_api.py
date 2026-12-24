@@ -10,6 +10,7 @@ NO diagnostic reasoning, differentials, emergency screening or recommendations h
 from __future__ import annotations
 import functools
 import json
+import logging
 import math
 import re
 import time
@@ -226,11 +227,14 @@ def _rate(uid: str, bucket: str, limit: int, window: int = 60) -> None:
     _hits[key] = hits
 
 
+log = logging.getLogger("medios.clinical")
+
 DIAG_PHRASES = re.compile(r"\b(diagnos\w*|likely|suggestive of|consistent with|rule out|differential|"
                           r"recommend\w*|impression|probable|treat(ment)?|prescribe\w*)\b", re.I)
 
 
-def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate: Callable) -> APIRouter:
+def build_router(db, get_current_user: Callable, is_admin: Callable, write_note: Callable,
+                 check_ai_access: Callable) -> APIRouter:
     r = APIRouter(prefix="/clinical", tags=["clinical-encounters"])
     engine = HistoryAndChecklistEngine(db)
 
@@ -842,7 +846,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
         enc = await get_enc(repo, eid)
         st = await structured_summary(repo, enc)
         hpi_det = deterministic_hpi(st)
-        ai_text, ai_err, flags = None, None, []
+        ai_text, ai_model, ai_err, flags = None, None, None, []
         if body.use_ai:
             _rate(repo.uid, "summary_ai", 10)
             facts = {"complaints": [{k: c[k] for k in ("complaint", "relevant_positives", "relevant_negatives",
@@ -850,10 +854,15 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
                                     for c in st["complaints"]],
                      "free_text_complaints": st["free_text_complaints"]}
             try:
-                ai_text = (await ai_generate(HPI_SYSTEM, "FACTS:\n" + json.dumps(facts, default=str))).strip()
+                check_ai_access(repo.user)
+                reply = await write_note(HPI_SYSTEM, "FACTS:\n" + json.dumps(facts, default=str))
+                ai_text, ai_model = reply.text, reply.model
                 flags = ai_flags(ai_text, st)
-            except Exception:
-                ai_err = "AI draft unavailable — deterministic summary shown"
+            except Exception as ex:
+                why = getattr(ex, "detail", None)  # set on AI and HTTP errors; anything else is a bug worth logging
+                if not why:
+                    log.exception("history summary draft failed")
+                ai_err = "AI draft unavailable — deterministic summary shown" + (f". {why}" if why else "")
         prev = await repo.find(S.HISTORY_SUMMARIES, {"encounter_id": eid}, 1, sort=[("version", -1)])
         version = (prev[0]["version"] + 1) if prev else 1
         resp_ids = sorted(v["id"] for c in await checklists_for(repo, enc) for v in c["responses"].values())
@@ -862,7 +871,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
                 "encounter_id": eid, "version": version, "kind": "generated", "structured": st,
                 "hpi_deterministic": hpi_det, "hpi_ai_text": ai_text, "ai_generated": bool(ai_text),
                 "ai_label": "AI-generated draft — verify against the structured responses" if ai_text else None,
-                "ai_model": "claude-sonnet-4-6" if ai_text else None, "ai_review_flags": flags, "ai_error": ai_err,
+                "ai_model": ai_model, "ai_review_flags": flags, "ai_error": ai_err,
                 "clinician_text": None, "status": "draft", "source_response_ids": resp_ids,
                 "entered_by": repo.uid})
         except DuplicateKeyError:
