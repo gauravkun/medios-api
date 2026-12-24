@@ -10,7 +10,7 @@ from pymongo import MongoClient
 from pymongo.errors import PyMongoError
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from file_store import FileMissing, FileStore  # noqa: E402
+from file_store import FileMissing, FileStore, FileUnavailable  # noqa: E402
 
 
 @pytest.fixture
@@ -52,8 +52,15 @@ def test_old_files_are_read_from_the_previous_storage(db):
     assert store.get("x") == (b"new", "image/png")
 
 
-def test_old_storage_failing_means_missing(db):
-    def gone(path):
-        raise RuntimeError("401 from old storage")
+def test_old_storage_says_the_file_does_not_exist(db):
+    def absent(path):
+        raise FileMissing(path)
     with pytest.raises(FileMissing):
-        FileStore(db, legacy_get=gone).get("x")
+        FileStore(db, legacy_get=absent).get("x")
+
+
+def test_old_storage_failing_does_not_mean_the_file_is_gone(db):
+    def down(path):
+        raise RuntimeError("timed out")
+    with pytest.raises(FileUnavailable):
+        FileStore(db, legacy_get=down).get("x")

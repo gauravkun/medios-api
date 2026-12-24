@@ -254,7 +254,7 @@ def build_guideline_router(db, get_current_user: Callable, is_admin: Callable, a
             "specialties": ["general_medicine"], "presentations": ch["presentations"], "org_id": None, "chief": True,
             "created_by": c["uid"], "created_by_name": c["user"].get("name"), "created_at": _iso(),
             "review_history": [{"action": "downloaded_official", "by": c["uid"], "at": _iso(), "url": ch["url"]}]})
-        schedule_processing(did)
+        schedule_processing(did, c["uid"])
         return {"document_id": did, "status": "processing", "processing_status": "processing", "existing": False}
 
     async def run_generate(jid: str, c: dict, docs: Dict[str, dict], keys: List[str]):
@@ -300,7 +300,8 @@ def build_guideline_router(db, get_current_user: Callable, is_admin: Callable, a
     @r.post("/guidelines/chief/generate")
     async def generate_chief(body: GenIn, c: dict = Depends(me)):
         need(c["reviewer"], "Knowledge reviewer or administrator permission required")
-        check_ai_access(c["user"])
+        check_ai_access(c["user"], "guidelines")
+        body.syndromes = list(dict.fromkeys(body.syndromes or []))  # a repeated name must not be paid for twice
         bad = [k for k in (body.syndromes or []) if k not in GL.SYNDROMES]
         if bad:
             raise HTTPException(422, f"Unknown syndromes: {bad}")
@@ -431,7 +432,7 @@ def build_guideline_router(db, get_current_user: Callable, is_admin: Callable, a
             "processing_status": "processing", "document_version": "", "version": 1, "specialties": ["general_medicine"], "presentations": [],
             "org_id": org["id"], "created_by": c["uid"], "created_by_name": c["user"].get("name"), "created_at": _iso(),
             "review_history": [{"action": "uploaded", "by": c["uid"], "at": _iso()}]})
-        schedule_processing(did)
+        schedule_processing(did, c["uid"])
         await c["repo"].audit("hospital_guideline_uploaded", S.KNOWLEDGE_DOCUMENTS, did, {"org": org["id"]})
         return {"id": did, "title": (title or file.filename), "processing_status": "processing"}
 
@@ -477,12 +478,16 @@ def build_guideline_router(db, get_current_user: Callable, is_admin: Callable, a
     @r.post("/guidelines/hospital/compare")
     async def compare(body: CompareIn, c: dict = Depends(me)):
         need(c["org_admin"], "Only a hospital admin can compare guidelines")
-        check_ai_access(c["user"])
+        check_ai_access(c["user"], "guidelines")
+        body.syndromes = list(dict.fromkeys(body.syndromes or []))  # a repeated name must not be paid for twice
         doc = await db[S.KNOWLEDGE_DOCUMENTS].find_one({"id": body.document_id, "org_id": c["org"]["id"]}, {"_id": 0, "storage_path": 0})
         if not doc:
             raise HTTPException(404, "Hospital document not found")
         if doc["processing_status"] not in ("extracted", "indexed"):
             raise HTTPException(409, f"Document is {doc['processing_status']} — wait for extraction to finish")
+        bad = [k for k in body.syndromes if k not in GL.SYNDROMES]
+        if bad:
+            raise HTTPException(422, f"Unknown syndromes: {bad[:5]}")
         keys = body.syndromes or list(GL.SYNDROMES)
         j = await job("hospital_compare", c, {"org_id": c["org"]["id"], "document_id": doc["id"], "syndromes": keys})
         bg(run_compare(j["id"], c, doc, keys))

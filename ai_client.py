@@ -11,6 +11,7 @@ saved as a finished one.
 Settings are read on every call, so tests and the check script need no reload.
 """
 from __future__ import annotations
+import asyncio
 import base64
 import io
 import logging
@@ -30,6 +31,7 @@ MEDGEMMA = "medgemma2"
 EFFORT = "medium"
 NOTE_TOKENS = 16000       # includes the model's own thinking
 CLINICAL_TOKENS = 32000   # guideline extraction returns long JSON
+NOTES_SERVER_TOKENS = 4000  # no thinking there; must fit beside the prompt in a 16K context window
 TIMEOUT = 180.0           # seconds; also long enough for a small self-hosted model without a GPU
 MAX_EDGE = 2576           # Claude shrinks anything larger, so sending more only costs time
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -45,6 +47,7 @@ class AIReply:
 
 class AIError(Exception):
     status = 502
+    outage = False  # True when the next request would fail too, so a multi-page job should stop
     detail = "The AI service could not complete this request. Please try again."
 
     def __init__(self, detail: Optional[str] = None):
@@ -54,24 +57,27 @@ class AIError(Exception):
 
 class AINotConfigured(AIError):
     status = 503
+    outage = True
     detail = "AI is not set up on this server. Add ANTHROPIC_API_KEY to the server settings."
 
 
 class AIBusy(AIError):
     status = 503
+    outage = True
     detail = "The AI service is busy. Please wait a moment and try again."
 
 
 class AIUnavailable(AIError):
+    outage = True
     detail = "The AI service could not be reached or returned an error. Please try again."
 
 
 class AIDeclined(AIError):
-    detail = "The AI declined to answer this request. Nothing was saved."
+    detail = "The AI declined to answer this request."
 
 
 class AIIncomplete(AIError):
-    detail = "The AI reply was cut off or empty. Nothing was saved. Please try again."
+    detail = "The AI reply was cut off or empty. Please try again."
 
 
 class BadImage(AIError):
@@ -114,7 +120,7 @@ async def write_note(system: str, prompt: str) -> AIReply:
 async def ask_clinical(system: str, prompt: str, image: Optional[bytes] = None) -> AIReply:
     content: Any = prompt
     if image is not None:
-        data, media_type = prepare_image(image)
+        data, media_type = await asyncio.to_thread(prepare_image, image)
         content = [{"type": "image", "source": {"type": "base64", "media_type": media_type,
                                                 "data": base64.b64encode(data).decode()}},
                    {"type": "text", "text": prompt}]
@@ -149,10 +155,10 @@ async def _ask_claude(model: str, system: str, content: Any, max_tokens: int) ->
         logger.error("Claude error %s, request %s", ex.status_code, ex.request_id)
         if "credit balance" in str(ex.message).lower():
             raise AINotConfigured("The Anthropic account is out of credit. Add credit in the Claude Console.") from ex
-        if ex.status_code in (503, 529):
+        if ex.status_code in (503, 529) or "overloaded_error" in str(ex.body):  # can also arrive mid-reply
             raise AIBusy() from ex
         raise AIUnavailable() from ex
-    except (anthropic.APIError, anthropic.AnthropicError) as ex:  # connection, timeout, broken stream
+    except Exception as ex:  # connection, timeout, or a reply that is not from Claude (the SDK raises many types)
         logger.error("Claude request failed: %s", type(ex).__name__)
         raise AIUnavailable() from ex
     if msg.stop_reason == "refusal":
@@ -176,7 +182,7 @@ async def _ask_notes_server(system: str, prompt: str) -> AIReply:
         async with httpx.AsyncClient(timeout=TIMEOUT, transport=_notes_transport()) as client:
             res = await client.post(
                 f"{notes_server()}/chat/completions", headers={"Authorization": f"Bearer {key}"} if key else {},
-                json={"model": model, "stream": False, "max_tokens": NOTE_TOKENS,
+                json={"model": model, "stream": False, "max_tokens": NOTES_SERVER_TOKENS,
                       # MedGemma 2 thinks before writing unless told not to: minutes per note without a GPU.
                       # Ollama and llama.cpp read the first switch, vLLM the second.
                       "reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": False},
@@ -184,19 +190,21 @@ async def _ask_notes_server(system: str, prompt: str) -> AIReply:
         if res.status_code in (429, 503):
             raise AIBusy()
         res.raise_for_status()
-        choice = res.json()["choices"][0]
+        body = res.json()
+        choice = body["choices"][0]
         text, finish = choice["message"]["content"], choice.get("finish_reason")
     except httpx.TimeoutException as ex:
         logger.error("notes server took longer than %.0f s", TIMEOUT)
         raise AIUnavailable("The notes AI server took too long to answer. It may need a faster computer or a "
                             "smaller model.") from ex
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as ex:
-        logger.error("notes server failed: %s", type(ex).__name__)
+        status = getattr(getattr(ex, "response", None), "status_code", None)
+        logger.error("notes server failed: %s%s", type(ex).__name__, f" {status}" if status else "")
         raise AIUnavailable("The notes AI server could not be reached or returned an error. "
                             "Check AI_NOTES_BASE_URL and AI_NOTES_MODEL.") from ex
-    if finish not in (None, "stop"):
+    if finish != "stop":
         raise AIIncomplete()
-    return _reply(text, model)
+    return _reply(text, body.get("model") or model)
 
 
 def _reply(text: Optional[str], model: str) -> AIReply:
@@ -212,14 +220,15 @@ def prepare_image(data: bytes) -> Tuple[bytes, str]:
     phones mislabel files. Photos stored sideways are turned upright; oversized ones are scaled down."""
     try:
         img = Image.open(io.BytesIO(data))
-        fmt = img.format or ""
+        fmt = "JPEG" if img.format == "MPO" else img.format or ""  # MPO: a phone JPEG that also holds a second picture
         if fmt not in IMAGE_TYPES or img.width * img.height > MAX_PIXELS:
             raise BadImage()
         img.load()
         upright = img.getexif().get(0x0112, 1) == 1
-        if upright and max(img.size) <= MAX_EDGE and len(data) <= MAX_IMAGE_BYTES:
+        plain = img.format != "MPO" and not img.has_transparency_data
+        if upright and plain and max(img.size) <= MAX_EDGE and len(data) <= MAX_IMAGE_BYTES:
             return data, IMAGE_TYPES[fmt]
-        img = ImageOps.exif_transpose(img)
+        img = _on_white(ImageOps.exif_transpose(img))
         img.thumbnail((MAX_EDGE, MAX_EDGE), Image.Resampling.LANCZOS)
         out = io.BytesIO()
         if fmt == "PNG":
@@ -233,3 +242,14 @@ def prepare_image(data: bytes) -> Tuple[bytes, str]:
         raise
     except Exception as ex:  # Pillow raises many types for damaged files
         raise BadImage() from ex
+
+
+def _on_white(img: Image.Image) -> Image.Image:
+    """Plain greyscale or colour. Shrinking a 1-bit or palette scan directly drops thin lines such as an ECG trace,
+    16-bit scans turn white, and dark ink on a transparent page turns into black on black."""
+    if img.mode.startswith("I"):
+        return img.convert("I").point(lambda v: v * (1 / 256)).convert("L")
+    if img.has_transparency_data:
+        img = img.convert("RGBA")
+        return Image.alpha_composite(Image.new("RGBA", img.size, "white"), img).convert("RGB")
+    return img if img.mode in ("L", "RGB") else img.convert("L" if img.mode == "1" else "RGB")

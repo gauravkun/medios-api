@@ -1,7 +1,7 @@
 """Uploaded files (ECG photos, prescriptions, guideline documents), kept in the app's own MongoDB.
 
 Files uploaded before this lived in Emergent's storage. They are still readable through `legacy_get` when the server
-has an Emergent key; new files never go there. Calls block, so run them in a worker thread.
+has an Emergent key; new files never go there. It raises FileMissing when the old storage says there is no such file. Calls block, so run them in a worker thread.
 """
 from __future__ import annotations
 import logging
@@ -10,6 +10,10 @@ from typing import Callable, Dict, Optional, Tuple
 import gridfs
 
 logger = logging.getLogger("medios.files")
+
+
+class FileUnavailable(Exception):
+    """The old storage could not be asked right now; the file may well still exist."""
 
 
 class FileMissing(Exception):
@@ -37,6 +41,9 @@ class FileStore:
         if self._legacy_get:
             try:
                 return self._legacy_get(path)
+            except FileMissing:
+                raise
             except Exception as ex:
                 logger.warning("old storage could not return a file: %s", type(ex).__name__)
+                raise FileUnavailable(path) from ex
         raise FileMissing(path)

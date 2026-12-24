@@ -212,12 +212,12 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
     async def sync_chunk_status(doc: dict):
         await db[S.KNOWLEDGE_CHUNKS].update_many({"document_id": doc["id"]}, {"$set": {"document_status": doc["status"]}})
 
-    async def run_process(doc_id: str):
+    async def run_process(doc_id: str, uid: str):
         doc = await db[S.KNOWLEDGE_DOCUMENTS].find_one({"id": doc_id}, {"_id": 0})
         src = await db[S.EVIDENCE_SOURCES].find_one({"id": doc["source_id"]}, {"_id": 0})
         try:
             data, _ = await asyncio.to_thread(get_object, doc["storage_path"])
-            ex = await KI.extract(doc["ext"], data, await page_reader_for(doc.get("created_by")))
+            ex = await KI.extract(doc["ext"], data, await page_reader_for(uid))
             chunks = KI.chunk(ex)
             if not chunks:
                 raise KI.IngestError("Extraction produced no chunks")
@@ -256,8 +256,9 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
                 "processing_status": "failed", "status": "draft", "extraction_error": msg, "processed_at": _iso()},
                 "$push": {"review_history": {"action": "extraction_failed", "at": _iso(), "error": msg}}})
 
-    def schedule(doc_id: str):
-        t = asyncio.create_task(run_process(doc_id))
+    def schedule(doc_id: str, uid: str):
+        """uid: who asked for it. Scanned pages are read on that person's AI allowance."""
+        t = asyncio.create_task(run_process(doc_id, uid))
         tasks.add(t)
         t.add_done_callback(tasks.discard)
 
@@ -300,7 +301,7 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
         await c.repo.insert(S.KNOWLEDGE_DOCUMENTS, doc)
         if process:
             await db[S.KNOWLEDGE_DOCUMENTS].update_one({"id": did}, {"$set": {"processing_status": "processing", "status": "processing"}})
-            schedule(did)
+            schedule(did, c.uid)
         return await db[S.KNOWLEDGE_DOCUMENTS].find_one({"id": did}, DOC_HIDDEN)
 
     @r.get("/documents")
@@ -357,7 +358,7 @@ def build_knowledge_router(db, get_current_user: Callable, is_admin: Callable, p
         if d["processing_status"] == "processing":
             raise HTTPException(409, "Already processing")
         await db[S.KNOWLEDGE_DOCUMENTS].update_one({"id": did}, {"$set": {"processing_status": "processing", "status": "processing"}})
-        schedule(did)
+        schedule(did, c.uid)
         return {"id": did, "processing_status": "processing"}
 
     @r.post("/documents/{did}/submit-review")

@@ -167,13 +167,14 @@ async def extract(ext: str, data: bytes, ocr: Optional[Callable] = None) -> Dict
         pages = _docx_pages(data)
     else:
         pages = _text_pages(data.decode("utf-8"))
-    ocr_pages, ocr_failed, why = [], [], ""
+    ocr_pages, ocr_failed, why, asked = [], [], "", 0
     for p in pages:
         if p.get("png") is None:
             continue
-        if ocr is None or len(ocr_pages) >= OCR_MAX_PAGES:
+        if ocr is None or asked >= OCR_MAX_PAGES:
             ocr_failed.append(p["page"])
         else:
+            asked += 1  # blank and failed pages are paid for too
             try:
                 txt = (await ocr(p["png"])).strip()
                 if txt and txt.upper() != "[NO TEXT]":
@@ -184,6 +185,8 @@ async def extract(ext: str, data: bytes, ocr: Optional[Callable] = None) -> Dict
                     ocr_failed.append(p["page"])
             except Exception as ex:  # one unreadable page must not lose the rest of the document
                 why = getattr(ex, "detail", None) or type(ex).__name__
+                if getattr(ex, "outage", False):  # the rest would fail too; a half-read guideline must not look complete
+                    raise IngestError(f"Reading stopped at scanned page {p['page']}: {why}") from ex
                 log.warning("page %s could not be read: %s", p["page"], why)
                 ocr_failed.append(p["page"])
         p["png"] = None

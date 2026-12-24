@@ -127,6 +127,25 @@ def test_file_that_is_gone_is_404(app):
     assert r.status_code == 404 and "no longer available" in r.json()["detail"]
 
 
+@pytest.mark.parametrize("answer,status,words", [(404, 404, "no longer available"), (500, 503, "try again later")])
+def test_old_file_errors_are_told_apart(app, monkeypatch, answer, status, words):
+    client, server, db = app
+
+    class Reply:
+        status_code = answer
+
+        def raise_for_status(self):
+            raise server.requests.HTTPError(str(answer))
+
+    monkeypatch.setattr(server, "init_storage", lambda: "key")
+    monkeypatch.setattr(server.requests, "get", lambda *a, **k: Reply())
+    monkeypatch.setattr(server.files, "_legacy_get", server._emergent_get)
+    aid = upload(client)
+    db.attachments.update_one({"id": aid}, {"$set": {"storage_path": "medios/uploads/old.png"}})
+    r = client.get(f"/api/files/{aid}", headers=DOC)
+    assert r.status_code == status and words in r.json()["detail"]
+
+
 # ---------------- notes ----------------
 @pytest.mark.parametrize("kind", ["hopi", "full_history", "progress_note", "discharge_summary", "examination"])
 def test_notes_use_the_notes_model(app, model, encounter, kind):
@@ -232,6 +251,24 @@ def test_prescription_photo(app, model):
     assert model.calls[0][0] == SONNET and model.calls[0][1][0]["type"] == "image"
 
 
+@pytest.mark.parametrize("reply,names", [
+    ('Here are the medicines I can read:\n\n[{"generic_name": "Warfarin"}]', ["Warfarin"]), ("[]", []),
+    ('[{"generic_name": "A"}, {"generic_name": "B"}]\nPlease verify [handwriting].', ["A", "B"])])
+def test_prescription_reply_with_extra_words(app, model, reply, names):
+    client, _, _ = app
+    model.replies = reply
+    r = client.post("/api/medications/extract", headers=DOC, json={"attachment_id": upload(client)})
+    assert r.status_code == 200 and [m["generic_name"] for m in r.json()["medications"]] == names
+
+
+def test_unreadable_prescription_reply_is_not_shown_as_no_medicines(app, model, caplog):
+    client, _, _ = app
+    model.replies = "The prescription lists Warfarin 5 mg daily."
+    r = client.post("/api/medications/extract", headers=DOC, json={"attachment_id": upload(client)})
+    assert r.status_code == 502 and "medicines" in r.json()["detail"]
+    assert "Warfarin" not in caplog.text
+
+
 # ---------------- guidelines ----------------
 def test_guideline_logic_reads_the_reply(model):
     import asyncio
@@ -241,19 +278,69 @@ def test_guideline_logic_reads_the_reply(model):
     assert out["fields"]["duration"][0]["quote"] == quote and model.calls[0][0] == SONNET
 
 
+def scan(pages):
+    import fitz
+    pdf = fitz.open()
+    for _ in range(pages):
+        page = pdf.new_page()
+        page.insert_image(page.rect, stream=png())
+    return pdf.tobytes()
+
+
+def test_interrupted_scan_is_not_saved_as_finished():
+    import asyncio
+    from clinical import knowledge_ingest as KI
+    replies = ["Page one text", "Page two text", ai_client.AIBusy()]
+
+    async def ocr(_png):
+        r = replies.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    with pytest.raises(KI.IngestError, match="busy"):
+        asyncio.run(KI.extract(".pdf", scan(5), ocr))
+    assert not replies  # and it stops there instead of paying for the remaining pages
+
+
+def test_one_unreadable_page_does_not_lose_the_document():
+    import asyncio
+    from clinical import knowledge_ingest as KI
+    replies = ["Page one text", ai_client.AIDeclined(), "Page three text"]
+
+    async def ocr(_png):
+        r = replies.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    out = asyncio.run(KI.extract(".pdf", scan(3), ocr))
+    assert out["ocr_pages"] == [1, 3] and out["ocr_failed_pages"] == [2]
+
+
+def test_blank_pages_count_towards_the_page_limit():
+    import asyncio
+    from clinical import knowledge_ingest as KI
+    calls = []
+
+    async def ocr(_png):
+        calls.append(1)
+        return "[NO TEXT]"
+
+    with pytest.raises(KI.IngestError):
+        asyncio.run(KI.extract(".pdf", scan(KI.OCR_MAX_PAGES + 5), ocr))
+    assert len(calls) == KI.OCR_MAX_PAGES
+
+
 def test_unread_scanned_page_says_why():
     import asyncio
-    import fitz
     from clinical import knowledge_ingest as KI
-    pdf = fitz.open()
-    page = pdf.new_page()
-    page.insert_image(page.rect, stream=png())
 
     async def no_credit(_png):
         raise ai_client.AINotConfigured("The Anthropic account is out of credit.")
 
     with pytest.raises(KI.IngestError, match="out of credit"):
-        asyncio.run(KI.extract(".pdf", pdf.tobytes(), no_credit))
+        asyncio.run(KI.extract(".pdf", scan(1), no_credit))
 
 
 # ---------------- who may spend the owner's credit ----------------
@@ -296,3 +383,54 @@ def test_photo_reading_is_rate_limited(app, model):
     aid = upload(client)
     codes = [client.post("/api/medications/extract", headers=DOC, json={"attachment_id": aid}).status_code for _ in range(11)]
     assert codes == [200] * 10 + [429]
+
+
+def test_scanned_pages_are_limited_per_hour(app, model):
+    client, server, _ = app
+    read = client.portal.call(server.page_reader_for, "doc1")
+    for _ in range(server._MAX_PAGES_PER_HOUR):
+        client.portal.call(read, png())
+    with pytest.raises(ai_client.AIError, match="last hour"):
+        client.portal.call(read, png())
+    assert len(model.calls) == server._MAX_PAGES_PER_HOUR
+
+
+def hospital(client, db, who):
+    org = client.get("/api/clinical/orgs/me", headers=who).json().get("org") or client.post(
+        "/api/clinical/orgs", headers=who, json={"name": f"Hospital {uuid.uuid4().hex[:6]}"}).json()
+    did = uuid.uuid4().hex
+    db.knowledge_documents.insert_one({"id": did, "org_id": org["id"], "processing_status": "extracted",
+                                       "status": "draft", "title": "T"})
+    return did
+
+
+def test_guideline_compare_cannot_be_multiplied(app, model):
+    client, _, db = app
+    did, key, url = hospital(client, db, DOC), next(iter(GL.SYNDROMES)), "/api/clinical/guidelines/hospital/compare"
+    r = client.post(url, headers=DOC, json={"document_id": did, "syndromes": [key] * 500})
+    assert r.status_code == 200 and r.json()["syndromes"] == [key]
+    assert client.post(url, headers=DOC, json={"document_id": did, "syndromes": ["nope"]}).status_code == 422
+    codes = [client.post(url, headers=DOC, json={"document_id": did, "syndromes": [key]}).status_code for _ in range(2)]
+    assert codes == [200, 429]
+
+
+def test_demo_reviewer_cannot_spend_by_reprocessing(app, model):
+    """The check is on who presses the button, not on who uploaded the document."""
+    client, server, db = app
+    demo_id = client.get("/api/auth/me", headers=DEMO).json()["user_id"]
+    path, did = f"medios/knowledge/{uuid.uuid4().hex}.pdf", uuid.uuid4().hex
+    server.put_object(path, scan(1), "application/pdf")
+    src = db.evidence_sources.find_one({})
+    db.knowledge_documents.insert_one({"id": did, "source_id": src["id"], "source_key": src["key"], "title": "T", "ext": ".pdf",
+                                       "storage_path": path, "status": "draft", "processing_status": "failed", "created_by": "doc1"})
+    db.users.update_one({"user_id": demo_id}, {"$set": {"knowledge_reviewer": True}})
+    try:
+        assert client.post(f"/api/clinical/knowledge/documents/{did}/process", headers=DEMO).status_code == 200
+        import time
+        for _ in range(50):
+            if db.knowledge_documents.find_one({"id": did})["processing_status"] != "processing":
+                break
+            time.sleep(0.1)
+    finally:
+        db.users.update_one({"user_id": demo_id}, {"$unset": {"knowledge_reviewer": ""}})
+    assert db.knowledge_documents.find_one({"id": did})["processing_status"] == "failed" and not model.calls

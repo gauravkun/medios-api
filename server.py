@@ -10,6 +10,7 @@ import io
 import uuid
 import logging
 import asyncio
+import re
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Any, Dict
@@ -22,7 +23,7 @@ from seed_data import get_complaint_docs, get_form_schemas, FORM_SCHEMAS, DEPART
 import ai_client
 import cardio_data
 import clinical
-from file_store import FileMissing, FileStore
+from file_store import FileMissing, FileStore, FileUnavailable
 import json as _json
 
 ROOT_DIR = Path(__file__).parent
@@ -68,6 +69,8 @@ def init_storage():
 def _emergent_get(path: str):
     key = init_storage()
     resp = requests.get(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=60)
+    if resp.status_code == 404:
+        raise FileMissing(path)
     resp.raise_for_status()
     return resp.content, resp.headers.get("Content-Type", "application/octet-stream")
 
@@ -88,6 +91,11 @@ async def _ai_error(request, ex: ai_client.AIError):
 @app.exception_handler(FileMissing)
 async def _file_missing(request, ex: FileMissing):
     return JSONResponse({"detail": "This file is no longer available. Please upload it again."}, status_code=404)
+
+
+@app.exception_handler(FileUnavailable)
+async def _file_unavailable(request, ex: FileUnavailable):
+    return JSONResponse({"detail": "This older file could not be fetched right now. Please try again later."}, status_code=503)
 
 
 def now_utc():
@@ -258,7 +266,7 @@ class EcgAnalyzeBody(BaseModel):
 
 @api.post("/ecg/analyze")
 async def ecg_analyze(body: EcgAnalyzeBody, user: dict = Depends(get_current_user)):
-    check_ai_access(user, photo=True)
+    check_ai_access(user, "photo")
     att = await db.attachments.find_one({"id": body.attachment_id, "owner_id": user["user_id"]}, {"_id": 0})
     if not att:
         raise HTTPException(status_code=404, detail="ECG attachment not found")
@@ -1052,9 +1060,19 @@ class ExtractBody(BaseModel):
     attachment_id: str
 
 
+def _medicine_list(raw: str) -> Optional[List[dict]]:
+    """The JSON list in the reply, even with a sentence or ``` around it. None if there is no complete list."""
+    start = re.search(r"\[(?=\s*[{\]])", raw)
+    try:
+        items = _json.JSONDecoder().raw_decode(raw, start.start())[0] if start else None
+    except ValueError:
+        return None
+    return items if isinstance(items, list) and all(isinstance(i, dict) for i in items) else None
+
+
 @api.post("/medications/extract")
 async def extract_medications(body: ExtractBody, user: dict = Depends(get_current_user)):
-    check_ai_access(user, photo=True)
+    check_ai_access(user, "photo")
     att = await db.attachments.find_one({"id": body.attachment_id, "owner_id": user["user_id"]}, {"_id": 0})
     if not att:
         raise HTTPException(status_code=404, detail="Attachment not found")
@@ -1064,18 +1082,11 @@ async def extract_medications(body: ExtractBody, user: dict = Depends(get_curren
     await check_and_increment_usage(user, "ocr", enforce=False)
     raw = (await ai_client.ask_clinical(OCR_SYSTEM, "Extract all medications from this prescription image.",
                                         image=content)).text
-    import json
-    text = raw.strip()
-    if text.startswith("```"):
-        text = text.strip("`")
-        text = text.split("\n", 1)[1] if "\n" in text else text
-    try:
-        meds = json.loads(text)
-        if not isinstance(meds, list):
-            meds = []
-    except Exception:
-        logger.warning("OCR parse failed: %s", raw[:200])
-        meds = []
+    meds = _medicine_list(raw)
+    if meds is None:  # an unreadable reply must not look like a prescription without medicines
+        logger.warning("prescription reply was not a list (%d characters)", len(raw))
+        raise ai_client.AIIncomplete("The AI reply could not be read as a list of medicines. Please try again, or enter "
+                                     "the medicines by hand.")
     for m in meds:
         m["source"] = "AI_OCR"
         m["id"] = str(uuid.uuid4())
@@ -1209,20 +1220,27 @@ PLAN_LIMITS = {"FREE": 10 ** 9, "PRO": 10 ** 9, "CLINIC": 10 ** 9, "HOSPITAL": 1
 # Lightweight in-memory burst guard against runaway abuse (not a subscription cap).
 _BURST_WINDOW_SEC = 60
 _BURST_MAX = 30
-_BURST_MAX_PHOTOS = 10  # photo reads cost more
+_AI_LIMITS = {"text": _BURST_MAX, "photo": 10, "guidelines": 3}  # requests per user per minute; one guideline job is up to 15 AI calls
+_MAX_PAGES_PER_HOUR = 120  # scanned guideline pages per user: three full documents
 _burst_hits: Dict[str, list] = {}
 
 
-def _burst_ok(key: str, limit: int = _BURST_MAX) -> bool:
+def _burst_ok(key: str, limit: int = _BURST_MAX, window: int = _BURST_WINDOW_SEC) -> bool:
     import time
     now = time.time()
-    hits = [t for t in _burst_hits.get(key, []) if now - t < _BURST_WINDOW_SEC]
+    hits = [t for t in _burst_hits.get(key, []) if now - t < window]
     if len(hits) >= limit:
         _burst_hits[key] = hits
         return False
     hits.append(now)
     _burst_hits[key] = hits
     return True
+
+
+class AIPageLimit(ai_client.AIError):
+    status = 429
+    outage = True
+    detail = "Too many scanned pages were read in the last hour. Please try again later."
 
 
 class AINotAllowed(ai_client.AIError):
@@ -1239,19 +1257,25 @@ def may_use_ai(user: Optional[dict]) -> bool:
     return not is_demo or (os.environ.get("AI_ALLOW_DEMO") or "").strip().lower() in ("1", "true", "yes")
 
 
-def check_ai_access(user: dict, photo: bool = False) -> None:
+def check_ai_access(user: dict, kind: str = "text") -> None:
     """Call first in every endpoint that sends something to an AI model."""
     if not may_use_ai(user):
         raise AINotAllowed()
-    ok = _burst_ok(f"{user['user_id']}:photo", _BURST_MAX_PHOTOS) if photo else _burst_ok(user["user_id"])
-    if not ok:
+    if not _burst_ok(f"{user['user_id']}:{kind}", _AI_LIMITS[kind]):
         raise HTTPException(status_code=429, detail="Too many AI requests in a short time. Please wait a minute and retry.")
 
 
 async def page_reader_for(user_id: Optional[str]):
-    """Reads scanned guideline pages for this user, or None when AI is not set up or they may not use it."""
+    """Reads scanned guideline pages for the user who asked, or None when AI is not set up or they may not use it."""
     user = await db.users.find_one({"user_id": user_id}, {"_id": 0}) if user_id else None
-    return _read_page if ai_client.clinical_ready() and may_use_ai(user) else None
+    if not (ai_client.clinical_ready() and may_use_ai(user)):
+        return None
+
+    async def read(png: bytes) -> str:
+        if not _burst_ok(f"{user_id}:pages", _MAX_PAGES_PER_HOUR, 3600):
+            raise AIPageLimit()
+        return await _read_page(png)
+    return read
 
 
 async def check_and_increment_usage(user, feature, enforce=True) -> bool:

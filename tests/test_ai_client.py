@@ -188,6 +188,20 @@ def test_no_connection(claude):
         run(ai.write_note("s", "p"))
 
 
+def test_overload_after_the_reply_started_is_busy(claude):
+    err = {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}
+    claude.reply = f"event: error\ndata: {json.dumps(err)}\n\n"
+    with pytest.raises(ai.AIBusy):
+        run(ai.write_note("s", "p"))
+
+
+@pytest.mark.parametrize("reply", ["", "<html>login</html>", "event: message_start\ndata: {broken\n\n"])
+def test_nonsense_from_the_ai_address_is_an_ai_error(claude, reply):
+    claude.reply = reply
+    with pytest.raises(ai.AIUnavailable):
+        run(ai.write_note("s", "p"))
+
+
 # ---------------- self-hosted notes model ----------------
 def test_notes_server_needs_no_anthropic_key(notes_server, monkeypatch):
     monkeypatch.setenv("AI_NOTES_API_KEY", "local-key")
@@ -208,6 +222,19 @@ def test_notes_server_is_told_not_to_think_first(notes_server):
     assert body["reasoning_effort"] == "none" and body["chat_template_kwargs"] == {"enable_thinking": False}
 
 
+def test_notes_server_request_fits_a_16k_context(notes_server):
+    """vLLM refuses a request whose prompt plus max_tokens is larger than the context window."""
+    run(ai.write_note("sys", "facts"))
+    assert notes_server.requests[0][1]["max_tokens"] <= 4000
+
+
+def test_the_model_that_really_answered_is_reported(notes_server):
+    notes_server.reply = {**notes_server.reply, "model": "llama-3.2-1b"}
+    assert run(ai.write_note("s", "p")).model == "llama-3.2-1b"
+    del notes_server.reply["model"]
+    assert run(ai.write_note("s", "p")).model == "medgemma2"
+
+
 def test_slow_notes_server_is_reported_as_slow(notes_server):
     notes_server.status = "slow"
     with pytest.raises(ai.AIUnavailable) as e:
@@ -223,6 +250,7 @@ def test_notes_server_does_not_take_over_images(notes_server, claude):
 @pytest.mark.parametrize("status,reply,exc", [
     ("down", {}, ai.AIUnavailable), (404, {"error": "model not found"}, ai.AIUnavailable), (503, {}, ai.AIBusy),
     (200, {"choices": [{"finish_reason": "length", "message": {"content": "half a no"}}]}, ai.AIIncomplete),
+    (200, {"choices": [{"finish_reason": None, "message": {"content": "the patient was"}}]}, ai.AIIncomplete),
     (200, {"choices": [{"finish_reason": "stop", "message": {"content": ""}}]}, ai.AIIncomplete),
     (200, {"unexpected": 1}, ai.AIUnavailable)])
 def test_notes_server_failures(notes_server, status, reply, exc):
@@ -256,11 +284,61 @@ def test_large_photo_is_scaled_to_the_models_limit():
     assert Image.open(io.BytesIO(out)).size == (2576, 1288)
 
 
-def test_transparent_png_survives_scaling():
+def opened(data):
+    out, mime = ai.prepare_image(data)
+    return Image.open(io.BytesIO(out)).convert("L"), mime
+
+
+def saved(img, fmt="PNG", **kw):
     buf = io.BytesIO()
-    Image.new("RGBA", (3000, 100), (0, 0, 0, 0)).save(buf, "PNG")
-    out, mime = ai.prepare_image(buf.getvalue())
-    assert mime == "image/png" and Image.open(io.BytesIO(out)).size[0] == 2576
+    img.save(buf, fmt, **kw)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("size", [(300, 100), (3000, 100)])
+def test_dark_ink_on_a_transparent_page_stays_readable(size):
+    img = Image.new("RGBA", size, (0, 0, 0, 0))
+    img.paste((0, 0, 0, 255), (0, 0, 50, 100))
+    out, mime = opened(saved(img))
+    assert mime == "image/png" and out.getpixel((10, 50)) == 0 and out.getpixel((out.width - 5, 50)) == 255
+
+
+@pytest.mark.parametrize("mode", ["1", "P"])
+def test_shrinking_a_black_and_white_scan_keeps_thin_lines(mode):
+    img = Image.new("L", (3500, 200), 255)
+    xs = range(20, 3500, 53)
+    for x in xs:
+        img.paste(0, (x, 0, x + 1, 200))  # one-pixel lines, like an ECG trace
+    out, _ = opened(saved(img.convert(mode)))
+    scale = out.width / 3500
+    assert out.width == 2576
+    for x in xs:
+        at = int(x * scale)
+        assert min(out.getpixel((min(max(at + d, 0), out.width - 1), 100)) for d in (-1, 0, 1)) < 200, x
+
+
+def test_16_bit_scan_does_not_turn_white():
+    row = (5000).to_bytes(2, "little") * 1500 + (60000).to_bytes(2, "little") * 1500  # dark half, light half
+    img = Image.frombytes("I;16", (3000, 100), row * 100)
+    out, _ = opened(saved(img))
+    assert out.getpixel((100, 50)) < 40 and out.getpixel((2500, 50)) > 200
+
+
+def test_phone_jpeg_holding_two_pictures_is_accepted():
+    img = Image.new("RGB", (80, 40), "white")
+    data = saved(img, "MPO", save_all=True, append_images=[img.resize((40, 20))])
+    assert Image.open(io.BytesIO(data)).format == "MPO"
+    out, mime = ai.prepare_image(data)
+    assert mime == "image/jpeg" and Image.open(io.BytesIO(out)).format == "JPEG" and Image.open(io.BytesIO(out)).size == (80, 40)
+
+
+def test_photos_are_prepared_off_the_event_loop(claude, monkeypatch):
+    import threading
+    seen = []
+    real = ai.prepare_image
+    monkeypatch.setattr(ai, "prepare_image", lambda d: (seen.append(threading.current_thread()), real(d))[1])
+    run(ai.ask_clinical("s", "p", image=png()))
+    assert seen and seen[0] is not threading.main_thread()
 
 
 @pytest.mark.parametrize("data", [b"", b"not an image", b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" + b"\x00" * 64,
