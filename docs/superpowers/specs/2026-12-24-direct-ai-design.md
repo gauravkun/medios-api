@@ -22,7 +22,8 @@ written notes to MedGemma later.
 - New uploads go into MongoDB (GridFS). Older files are still read from Emergent while `EMERGENT_LLM_KEY` is set.
 - The demo account cannot use AI unless `AI_ALLOW_DEMO=1`: its login token is public in the source code, so anyone
   could spend the owner's credit.
-- Photo reading is limited to 10 per user per minute.
+- Photo reading is limited to 10 per user per minute, guideline jobs to 3 per minute, scanned guideline pages to 120 per
+  hour. Scanned pages count against whoever asked for them.
 - AI that is missing, busy, declined or cut off is reported as such and nothing is saved. Today a failed ECG read is
   stored as if the photo were unreadable.
 - `temperature=0` is dropped: current models reject it. ECG consistency rests on the existing three-read vote.

@@ -45,17 +45,21 @@ Everything else works without a key; AI features then answer "AI is not set up o
 | `AI_ALLOW_DEMO` | off | Let the demo account use AI. Its login token is public in this code, so keep it off on real servers |
 | `EMERGENT_LLM_KEY` | none | Only to read files uploaded before storage moved to MongoDB |
 
+### Limits per user
+30 text requests and 10 photo reads per minute, 3 guideline jobs per minute, 120 scanned guideline pages per hour (at most
+40 per document). They are counted in memory, so they reset on restart and apply to each server process separately.
+
 ### Moving notes to MedGemma
-Any server that speaks the OpenAI-style `/v1/chat/completions` format works (Ollama, llama.cpp, vLLM). With Ollama on the
-same machine, run `ollama pull medgemma2:e4b` (the small version) and add to `.env`:
+Any server that speaks the OpenAI-style `/v1/chat/completions` format works (Ollama, llama.cpp, vLLM 0.18 or newer).
+With Ollama on the same machine, run `ollama pull medgemma2:e4b` (the small version) and add to `.env`:
 ```
 AI_NOTES_BASE_URL=http://localhost:11434/v1
 AI_NOTES_MODEL=medgemma2:e4b
 ```
 Restart, then run `check_ai.py` again. To go back to Claude, remove both lines.
 
-- Give the model a context window of at least 16,000 tokens (`OLLAMA_CONTEXT_LENGTH=16384`), or long histories can be cut
-  without warning.
+- Give the model a context window of at least 16,000 tokens, or long histories can be cut without warning. For Ollama, set
+  `OLLAMA_CONTEXT_LENGTH=16384` where Ollama itself runs, not in this `.env`.
 - As a guide to speed, the small version (6.6 GB on Ollama) wrote a short note in about 14 seconds on a 4-core server without a
   graphics card. Longer notes take longer; anything over 3 minutes is reported as an error.
 - ECGs and photos stay on Claude: Google has not evaluated MedGemma 2 on ECGs.
