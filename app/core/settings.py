@@ -18,7 +18,7 @@ import re
 import secrets
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Any, Literal, Optional
+from typing import Annotated, Any, Literal, NamedTuple, Optional
 from urllib.parse import urlsplit
 
 import httpx
@@ -46,6 +46,16 @@ def _blank_to_none(value: Any) -> Any:
     return None if isinstance(value, str) and not value.strip() else value
 
 
+class OidcSignIn(NamedTuple):
+    """What the Anthropic SDK needs to exchange the host's identity token for short-lived access."""
+
+    token_file: str  # rewritten by the host before the token expires, so it is read again for every exchange
+    federation_rule_id: str
+    organization_id: str
+    service_account_id: Optional[str]
+    workspace_id: Optional[str]
+
+
 class Settings(BaseSettings):
     # hide_input_in_errors: a failed validation must never print the raw environment (database URL, API keys).
     model_config = SettingsConfigDict(env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True)
@@ -59,7 +69,14 @@ class Settings(BaseSettings):
     mongo_url: SecretStr  # carries the database password
     db_name: str = Field(min_length=1)
 
-    anthropic_api_key: Optional[SecretStr] = None  # unset: AI routes answer 503 (ADR-022)
+    # Two ways to sign in to Anthropic; with neither, AI routes answer 503 (ADR-022). A key wins over OIDC.
+    anthropic_api_key: Optional[SecretStr] = None
+    # OIDC (docs/specs/anthropic-oidc.md): the names the SDK and Render use. Render sets the token file itself.
+    anthropic_federation_rule_id: Optional[str] = None
+    anthropic_organization_id: Optional[str] = None
+    anthropic_service_account_id: Optional[str] = None
+    anthropic_workspace_id: Optional[str] = None
+    anthropic_identity_token_file: Optional[str] = None
     llm_model: str = "claude-haiku-5-5"  # written notes and everything without a model of its own below
     ocr_model: Optional[str] = None  # unset: same as llm_model
     llm_max_tokens: int = Field(8192, ge=1, le=64000)
@@ -109,6 +126,11 @@ class Settings(BaseSettings):
 
     @field_validator(
         "anthropic_api_key",
+        "anthropic_federation_rule_id",
+        "anthropic_organization_id",
+        "anthropic_service_account_id",
+        "anthropic_workspace_id",
+        "anthropic_identity_token_file",
         "signed_url_secret",
         "ocr_model",
         "vision_model_lab_report",
@@ -163,6 +185,28 @@ class Settings(BaseSettings):
         if self.is_production and url.scheme != "https":
             raise ValueError("MEDGEMMA_BASE_URL must use https when APP_ENV=production: it carries patient data")
         return self
+
+    @property
+    def anthropic_oidc(self) -> Optional[OidcSignIn]:
+        file, rule, org = (
+            self.anthropic_identity_token_file,
+            self.anthropic_federation_rule_id,
+            self.anthropic_organization_id,
+        )
+        if not (file and rule and org):
+            return None
+        return OidcSignIn(file, rule, org, self.anthropic_service_account_id, self.anthropic_workspace_id)
+
+    @property
+    def ai_problem(self) -> Optional[str]:
+        """Why the AI cannot be used, for the startup log. None when a way to sign in is complete."""
+        if self.anthropic_api_key or self.anthropic_oidc:
+            return None
+        if not self.anthropic_federation_rule_id:
+            return "set ANTHROPIC_API_KEY, or ANTHROPIC_FEDERATION_RULE_ID and the other OIDC settings"
+        needed = ("anthropic_organization_id", "anthropic_identity_token_file")
+        missing = " and ".join(name.upper() for name in needed if not getattr(self, name))
+        return f"the OIDC sign-in is incomplete, missing {missing}"
 
     @property
     def vision_providers(self) -> dict[str, Provider]:

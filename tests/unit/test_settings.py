@@ -16,6 +16,8 @@ KEYS = [
     "LLM_MAX_TOKENS", "GOOGLE_CLIENT_ID", "ADMIN_EMAILS", "CORS_ORIGINS", "CORS_ORIGIN_REGEX", "SIGNED_URL_SECRET",
     "SIGNED_URL_TTL_SECONDS", "VISION_PROVIDER_PRESCRIPTION", "VISION_PROVIDER_LAB_REPORT", "VISION_PROVIDER_ECG",
     "VISION_MODEL_PRESCRIPTION", "VISION_MODEL_LAB_REPORT", "VISION_MODEL_ECG", "NOTES_PROVIDER",
+    "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID", "ANTHROPIC_SERVICE_ACCOUNT_ID",
+    "ANTHROPIC_WORKSPACE_ID", "ANTHROPIC_IDENTITY_TOKEN_FILE",
     "MEDGEMMA_BASE_URL", "MEDGEMMA_API_KEY", "MEDGEMMA_MODEL", "MEDGEMMA_TIMEOUT_SECONDS", "MEDGEMMA_IMAGE_TOKENS",
 ]  # fmt: skip
 LONG = "k" * 40
@@ -273,3 +275,44 @@ def test_notes_must_not_travel_unencrypted_in_production(env):
     env.set("MEDGEMMA_BASE_URL", "http://notes.test/v1")
     with pytest.raises(ValidationError, match="must use https"):
         env.load()
+
+
+# --- signing in to Anthropic without a stored key (docs/specs/anthropic-oidc.md) -------------------------------
+OIDC = {
+    "ANTHROPIC_FEDERATION_RULE_ID": "fdrl_1",
+    "ANTHROPIC_ORGANIZATION_ID": "org-1",
+    "ANTHROPIC_SERVICE_ACCOUNT_ID": "svac_1",
+    "ANTHROPIC_WORKSPACE_ID": "wrkspc_1",
+    "ANTHROPIC_IDENTITY_TOKEN_FILE": "/var/run/token",
+}
+
+
+def test_oidc_sign_in_needs_no_key(env):
+    for name, value in OIDC.items():
+        env.set(name, value)
+    s = env.load()
+    assert s.anthropic_oidc == st.OidcSignIn("/var/run/token", "fdrl_1", "org-1", "svac_1", "wrkspc_1")
+    assert s.ai_problem is None
+
+
+def test_the_service_account_and_workspace_are_optional(env):
+    for name in ("ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID", "ANTHROPIC_IDENTITY_TOKEN_FILE"):
+        env.set(name, OIDC[name])
+    env.set("ANTHROPIC_WORKSPACE_ID", " ")
+    assert env.load().anthropic_oidc == st.OidcSignIn("/var/run/token", "fdrl_1", "org-1", None, None)
+
+
+@pytest.mark.parametrize("missing", ["ANTHROPIC_ORGANIZATION_ID", "ANTHROPIC_IDENTITY_TOKEN_FILE"])
+def test_an_incomplete_oidc_sign_in_names_what_is_missing(env, missing):
+    """The app still starts, because everything but the AI works; the log says what to add."""
+    for name, value in OIDC.items():
+        env.set(name, " " if name == missing else value)
+    s = env.load()
+    assert s.anthropic_oidc is None and missing in s.ai_problem
+    assert not [name for name in OIDC if name != missing and name in s.ai_problem]
+
+
+def test_no_key_and_no_oidc_says_so_and_a_key_alone_is_fine(env):
+    assert "ANTHROPIC_API_KEY" in env.load().ai_problem
+    env.set("ANTHROPIC_API_KEY", "sk-secret-value")
+    assert env.load().ai_problem is None
