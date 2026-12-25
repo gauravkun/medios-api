@@ -11,6 +11,11 @@ from fastapi import HTTPException
 from app.core.config import ANTHROPIC_API_KEY, LLM_MAX_TOKENS, LLM_MODEL, logger
 
 _client: Optional[anthropic.AsyncAnthropic] = None
+# Enough for a model that thinks first to use all of LLM_MAX_TOKENS. A reading that runs out of time is asked, and
+# paid for, again.
+TIMEOUT_SECONDS = 180.0
+# The provider refused this one request (malformed, too large); another request can still succeed.
+_ABOUT_THE_REQUEST = (400, 413, 422)
 
 # The API needs the real media type; sniff it from magic bytes instead of trusting the upload.
 _MAGIC = (
@@ -19,6 +24,11 @@ _MAGIC = (
     (b"GIF87a", "image/gif"),
     (b"GIF89a", "image/gif"),
 )
+
+
+class AIUnavailable(HTTPException):
+    """The service itself failed (no key, no credit, no connection), so the next request would fail as well: a job of
+    many pages must stop instead of counting every remaining page as unreadable."""
 
 
 def image_media_type(image_b64: str) -> str:
@@ -34,9 +44,9 @@ def image_media_type(image_b64: str) -> str:
 def _get_client() -> anthropic.AsyncAnthropic:
     global _client
     if not ANTHROPIC_API_KEY:
-        raise HTTPException(status_code=503, detail="AI service is not configured")
+        raise AIUnavailable(status_code=503, detail="AI service is not configured")
     if _client is None:
-        _client = anthropic.AsyncAnthropic(api_key=ANTHROPIC_API_KEY, timeout=90.0, max_retries=2)
+        _client = anthropic.AsyncAnthropic(api_key=ANTHROPIC_API_KEY, timeout=TIMEOUT_SECONDS, max_retries=2)
     return _client
 
 
@@ -62,7 +72,9 @@ async def ai_generate(
     except anthropic.APIError as ex:
         # Log the type only: provider messages can echo prompt text, which may hold clinical content.
         logger.warning("AI call failed: %s", type(ex).__name__)
-        raise HTTPException(status_code=502, detail="AI service unavailable, please try again") from ex
+        about_the_request = isinstance(ex, anthropic.APIStatusError) and ex.status_code in _ABOUT_THE_REQUEST
+        error = HTTPException if about_the_request else AIUnavailable
+        raise error(status_code=502, detail="AI service unavailable, please try again") from ex
     if resp.stop_reason != "end_turn":
         # Cut off or refused, although the call itself succeeded: half a clinical document must not look complete.
         logger.warning("AI answer unusable: %s", resp.stop_reason)

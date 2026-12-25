@@ -33,6 +33,7 @@ from app.core.config import ANTHROPIC_API_KEY, OCR_MODEL
 from app.core.database import db
 from app.core.security import get_current_user, is_admin
 from app.services.ai import ai_generate
+from app.services.notes import write_note
 from app.services.storage import get_object, put_object
 
 
@@ -54,7 +55,7 @@ def build_api_router() -> APIRouter:
     ):
         api.include_router(module.router)
 
-    api.include_router(build_encounter_router(db, get_current_user, is_admin, ai_generate))
+    api.include_router(build_encounter_router(db, get_current_user, is_admin, write_note))
     for build in (
         build_addenda_router,
         build_neuro_router,
@@ -63,7 +64,7 @@ def build_api_router() -> APIRouter:
         build_lab_reports_router,
     ):
         api.include_router(build(db, get_current_user, is_admin))
-    api.include_router(build_hub_documents_router(db, get_current_user, is_admin, ai_generate))
+    api.include_router(build_hub_documents_router(db, get_current_user, is_admin, write_note))
     knowledge = build_knowledge_router(
         db,
         get_current_user,

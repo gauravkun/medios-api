@@ -151,3 +151,20 @@ def test_a_document_made_without_the_model_keeps_the_doctors_words(route, monkey
     monkeypatch.setitem(ENCOUNTER, "complaints", [{"display_name": "Fall at Testcase Farm", "answers": {}}])
     assert route.make("chief_complaints")["content"] == "1. Fall at Testcase Farm."
     assert route.calls == []
+
+
+@pytest.mark.parametrize("doc_type", AI_TYPES)
+def test_notes_go_to_the_chosen_writer_without_identifiers_and_carry_its_name(route, monkeypatch, doc_type):
+    """Switching NOTES_PROVIDER must move every kind of note, keep the redaction and record who really wrote it."""
+    prompts = []
+
+    async def writer(system, prompt):
+        prompts.append(f"{system}\n{prompt}".lower())
+        return ANSWER
+
+    monkeypatch.setattr(documents, "write_note", writer)
+    monkeypatch.setattr(documents, "NOTES_MODEL", "the-notes-model")
+    route.make(doc_type)
+    assert len(prompts) == 1 and not route.calls  # nothing went to Claude as well
+    assert [x for x in IDENTIFIERS if x in prompts[0]] == []
+    assert route.saved[0]["provenance"]["model"] == "the-notes-model"

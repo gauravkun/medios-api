@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
 from pymongo.errors import DuplicateKeyError
 
-from app.core.config import LLM_MODEL
+from app.core.config import NOTES_MODEL
 
 from . import addenda, hub_documents, neuro, prescription, pulse_bp, pulse_bp_edu
 from . import schema as S
@@ -226,7 +226,7 @@ DIAG_PHRASES = re.compile(
 )
 
 
-def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate: Callable) -> APIRouter:
+def build_router(db, get_current_user: Callable, is_admin: Callable, write_note: Callable) -> APIRouter:
     r = APIRouter(prefix="/clinical", tags=["clinical-encounters"])
     engine = HistoryAndChecklistEngine(db)
     repo_dep = make_repo_dep(db, get_current_user, is_admin)
@@ -890,7 +890,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
                     {"id": enc.get("patient_id"), "owner_id": repo.uid}, {"_id": 0}
                 )
                 text = json.dumps(redact_all(facts, patient), default=str, ensure_ascii=False)
-                ai_text = (await ai_generate(HPI_SYSTEM, "FACTS:\n" + text)).strip()
+                ai_text = (await write_note(HPI_SYSTEM, "FACTS:\n" + text)).strip()
                 flags = ai_flags(ai_text, st)
             except Exception:
                 ai_err = "AI draft unavailable — deterministic summary shown"
@@ -912,7 +912,7 @@ def build_router(db, get_current_user: Callable, is_admin: Callable, ai_generate
                     "hpi_ai_text": ai_text,
                     "ai_generated": bool(ai_text),
                     "ai_label": "AI-generated draft — verify against the structured responses" if ai_text else None,
-                    "ai_model": LLM_MODEL if ai_text else None,
+                    "ai_model": NOTES_MODEL if ai_text else None,
                     "ai_review_flags": flags,
                     "ai_error": ai_err,
                     "clinician_text": None,

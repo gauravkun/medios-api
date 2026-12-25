@@ -15,6 +15,7 @@ KEYS = [
     "APP_ENV", "SEED_DEMO", "AUTO_MIGRATE", "MONGO_URL", "DB_NAME", "ANTHROPIC_API_KEY", "LLM_MODEL", "OCR_MODEL",
     "LLM_MAX_TOKENS", "GOOGLE_CLIENT_ID", "ADMIN_EMAILS", "CORS_ORIGINS", "CORS_ORIGIN_REGEX", "SIGNED_URL_SECRET",
     "SIGNED_URL_TTL_SECONDS", "VISION_PROVIDER_PRESCRIPTION", "VISION_PROVIDER_LAB_REPORT", "VISION_PROVIDER_ECG",
+    "VISION_MODEL_PRESCRIPTION", "VISION_MODEL_LAB_REPORT", "VISION_MODEL_ECG", "NOTES_PROVIDER",
     "MEDGEMMA_BASE_URL", "MEDGEMMA_API_KEY", "MEDGEMMA_MODEL", "MEDGEMMA_TIMEOUT_SECONDS", "MEDGEMMA_IMAGE_TOKENS",
 ]  # fmt: skip
 LONG = "k" * 40
@@ -215,7 +216,13 @@ def test_medgemma_must_use_https_in_production(env):
 
 @pytest.mark.parametrize(
     ("key", "value"),
-    [("VISION_PROVIDER_ECG", "other"), ("MEDGEMMA_IMAGE_TOKENS", "300"), ("MEDGEMMA_TIMEOUT_SECONDS", "0")],
+    [
+        ("VISION_PROVIDER_ECG", "other"),
+        ("NOTES_PROVIDER", "other"),
+        ("VISION_MODEL_ECG", ""),
+        ("MEDGEMMA_IMAGE_TOKENS", "300"),
+        ("MEDGEMMA_TIMEOUT_SECONDS", "0"),
+    ],
 )
 def test_bad_reader_settings_stop_startup(env, key, value):
     env.set(key, value)
@@ -226,3 +233,43 @@ def test_bad_reader_settings_stop_startup(env, key, value):
 def test_medgemma_key_is_never_printed(env):
     env.set("MEDGEMMA_API_KEY", "reader-secret")
     assert "reader-secret" not in repr(env.load())
+
+
+# --- which model does what -----------------------------------------------------------------------------------
+def test_ecg_and_prescription_photos_have_their_own_model(env):
+    s = env.load()
+    assert s.llm_model == "claude-haiku-5-5"
+    assert s.vision_models == {
+        "prescription": "claude-sonnet-5-6",
+        "lab_report": "claude-haiku-5-5",
+        "ecg": "claude-sonnet-5-6",
+    }
+    env.set("LLM_MODEL", "text-model")  # changing the notes model must not change who reads an ECG
+    env.set("VISION_MODEL_LAB_REPORT", " ")
+    assert env.load().vision_models == {**s.vision_models, "lab_report": "text-model"}
+    env.set("VISION_MODEL_LAB_REPORT", "lab-model")
+    env.set("VISION_MODEL_ECG", "ecg-model")
+    env.set("VISION_MODEL_PRESCRIPTION", "rx-model")
+    assert env.load().vision_models == {"prescription": "rx-model", "lab_report": "lab-model", "ecg": "ecg-model"}
+
+
+def test_notes_are_written_by_claude_unless_switched(env):
+    s = env.load()
+    assert (s.notes_provider, s.notes_model) == ("anthropic", s.llm_model)
+    env.set("NOTES_PROVIDER", "medgemma")
+    with pytest.raises(ValidationError, match="MEDGEMMA_BASE_URL.*NOTES_PROVIDER"):
+        env.load()
+    env.set("MEDGEMMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    env.set("MEDGEMMA_MODEL", "medgemma2:e4b")
+    s = env.load()
+    assert (s.notes_provider, s.notes_model) == ("medgemma", "medgemma2:e4b")
+    assert set(s.vision_providers.values()) == {"anthropic"}  # photos stay where they were
+
+
+def test_notes_must_not_travel_unencrypted_in_production(env):
+    env.set("APP_ENV", "production")
+    env.set("SIGNED_URL_SECRET", LONG)
+    env.set("NOTES_PROVIDER", "medgemma")
+    env.set("MEDGEMMA_BASE_URL", "http://notes.test/v1")
+    with pytest.raises(ValidationError, match="must use https"):
+        env.load()

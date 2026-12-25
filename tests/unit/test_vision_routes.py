@@ -40,7 +40,13 @@ class FakeCollection:
 def api(monkeypatch):
     """`answers[page]` is what the model says about a page (an exception is raised instead)."""
     state = SimpleNamespace(
-        answers={}, total=0, studies=FakeCollection(), patients=FakeCollection(), audit=FakeCollection(), calls=0
+        answers={},
+        total=0,
+        studies=FakeCollection(),
+        patients=FakeCollection(),
+        audit=FakeCollection(),
+        calls=0,
+        models=set(),
     )
 
     async def attachment(aid, uid):
@@ -49,8 +55,9 @@ def api(monkeypatch):
     async def load(path, allow_pdf=True):
         return Document(state.total or len(state.answers), [PageImage(n, "image/png", str(n)) for n in state.answers])
 
-    async def model(system, prompt, image_b64=None):
+    async def model(system, prompt, image_b64=None, model=None):
         state.calls += 1
+        state.models.add(model)
         said = state.answers[int(image_b64)]
         if callable(said):
             said = said(state.calls)
@@ -96,7 +103,8 @@ def test_prescription_pages_are_combined_and_gaps_are_reported(api):
     ]
     assert len({m["id"] for m in body["medications"]}) == 2 and "raw" not in body
     assert (body["pages"], body["pages_failed"], body["items_unread"]) == (4, [2, 4], 1)
-    assert body["reader"] == {"provider": "anthropic", "model": vision.LLM_MODEL}
+    assert body["reader"] == {"provider": "anthropic", "model": "claude-sonnet-5-6"}
+    assert api.models == {"claude-sonnet-5-6"}  # what is recorded is what was asked
 
 
 def test_unusable_answer_is_an_error_and_never_an_empty_list(api, caplog):
@@ -142,7 +150,7 @@ def test_ecg_uses_its_own_provider_for_all_three_passes(api, monkeypatch):
         return json.dumps({"rhythm": "Sinus rhythm", "ischemia": None, "confidence": "LOW"})
 
     monkeypatch.setattr(vision, "VISION_PROVIDERS", {**vision.VISION_PROVIDERS, "ecg": "medgemma"})
-    monkeypatch.setattr(vision, "_medgemma", fake_medgemma)
+    monkeypatch.setattr(vision.medgemma, "ask", fake_medgemma)
     api.answers = {1: ""}
     study = api.post("/ecg/analyze", json={"attachment_id": "mine", "patient_id": "p"}).json()
     assert readings == [True] * 3 and api.calls == 0

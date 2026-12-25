@@ -340,7 +340,7 @@ def test_the_older_heart_document_calls_an_ai_reading_approved_only_when_it_was(
     ecg = {"review_status": status, "clinician_interpretation": "", "ai_interpretation": {"rapid_read": "AF"}}
     encounter = {"id": "e", "patient_id": "p", "cardio": {"presentation": "chest_pain", "answers": {}}}
     db = SimpleNamespace(encounters=found(encounter), patients=found({"id": "p"}), ecg_studies=found(ecg))
-    for name, stand_in in {"db": db, "ensure_unlocked": nothing, "ai_generate": model}.items():
+    for name, stand_in in {"db": db, "ensure_unlocked": nothing, "write_note": model}.items():
         monkeypatch.setattr(documents, name, stand_in)
     monkeypatch.setattr(documents, "check_and_increment_usage", nothing)
     monkeypatch.setattr(documents, "burst_ok", lambda *args, **kwargs: True)
