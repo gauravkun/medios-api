@@ -1,0 +1,61 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+env: { UV_LINK_MODE: copy }
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - name: Format check (new files only; legacy baseline, ADR-003)
+        run: |
+          files=$(git diff --name-only --diff-filter=A origin/${{ github.base_ref || 'main' }}...HEAD -- '*.py' || true)
+          [ -z "$files" ] || uv run ruff format --check $files
+      - run: uv run mypy
+      - run: uv run bandit -c pyproject.toml -r app server.py -q -ll
+      # 2026-12-23: CVE-2026-137940 (pillow 13.0.0, ImageMath divide/modulo crash) has no fixed release and
+      # ImageMath is not used here. Drop the ignore as soon as pillow ships a fix.
+      - run: uv run pip-audit --strict --skip-editable --ignore-vuln CVE-2026-137940
+      - run: uv run pytest tests/unit -m unit -n 0 --cov=app --cov-report=term-missing
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: gitleaks/gitleaks-action@v2
+        env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+  integration:
+    runs-on: ubuntu-latest
+    needs: static
+    services:
+      mongo:
+        image: mongo:7
+        ports: ["27017:27017"]
+    env:
+      MONGO_URL: mongodb://localhost:27017
+      DB_NAME: medios_ci
+      ADMIN_EMAILS: admin@example.test
+      EXPO_PUBLIC_BACKEND_URL: http://localhost:8001
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      # A fresh database seeds on first start (demo doctor, knowledge, complaints), which can take a few minutes on a runner.
+      - run: |
+          uv run uvicorn app.main:app --port 8001 &
+          for i in $(seq 1 150); do curl -sf http://localhost:8001/api/health && break; sleep 2; done
+          curl -sf http://localhost:8001/api/health || { echo "API did not become healthy in 300 s" >&2; exit 1; }
+      # Gating: any failure fails the build. Tests marked `ai` are skipped here (no ANTHROPIC_API_KEY in CI).
+      - run: uv run pytest tests/integration -m integration -n 0
+  docker:
+    runs-on: ubuntu-latest
+    needs: static
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t medios-api:ci .
