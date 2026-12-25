@@ -11,11 +11,10 @@ from starlette.concurrency import run_in_threadpool
 from app.api.deps import CurrentUser
 from app.clinical.redact import redact
 from app.core.clock import iso
-from app.core.config import LLM_MODEL
+from app.core.config import NOTES_MODEL
 from app.core.database import db
 from app.data.seed_data import FORM_SCHEMAS
 from app.schemas.request_bodies import DocEditBody, GenerateBody
-from app.services.ai import ai_generate
 from app.services.audit import log_audit
 from app.services.encounter_lock import ensure_unlocked, lock_info
 from app.services.documents import (
@@ -28,6 +27,7 @@ from app.services.documents import (
     deterministic_chief_complaints,
     render_form,
 )
+from app.services.notes import write_note
 from app.services.pdf import build_pdf
 from app.services.signed_links import signed_link, user_from_signed_link
 from app.services.usage import burst_ok, check_and_increment_usage
@@ -37,7 +37,7 @@ router = APIRouter()
 
 async def _draft(system: str, task: str, data: str, patient: Optional[Dict[str, Any]]) -> str:
     """The only way to the model from here: `data` goes without the patient's identifiers (ADR-030)."""
-    return await ai_generate(f"{system} {REMOVED_RULE}", f"{task}\n\n{redact(data, patient)}")
+    return await write_note(f"{system} {REMOVED_RULE}", f"{task}\n\n{redact(data, patient)}")
 
 
 @router.post("/documents/generate")
@@ -74,7 +74,7 @@ async def generate_document(body: GenerateBody, user: CurrentUser):
             "following structured data. Begin with the earliest complaint chronologically."
         )
         content = await _draft(HOPI_SYSTEM, task, structured, p)
-        ai_generated, model = True, LLM_MODEL
+        ai_generated, model = True, NOTES_MODEL
     elif body.doc_type == "full_history":
         task = (
             "Generate a FULL CLINICAL HISTORY note (Chief Complaints, HOPI, and any documented "
@@ -82,7 +82,7 @@ async def generate_document(body: GenerateBody, user: CurrentUser):
             "data was provided."
         )
         content = await _draft(HOPI_SYSTEM, task, structured, p)
-        ai_generated, model = True, LLM_MODEL
+        ai_generated, model = True, NOTES_MODEL
     elif body.doc_type == "examination":
         exam = render_form(FORM_SCHEMAS["examination"], e.get("examination") or {})
         vitals = e.get("vitals") or {}
@@ -91,18 +91,18 @@ async def generate_document(body: GenerateBody, user: CurrentUser):
             raise HTTPException(status_code=400, detail="No examination findings documented yet.")
         findings = f"VITALS:\n{vitals_txt}\n\nEXAMINATION FINDINGS:\n{exam}"
         content = await _draft(EXAM_SYSTEM, "Generate a professional EXAMINATION note.", findings, p)
-        ai_generated, model = True, LLM_MODEL
+        ai_generated, model = True, NOTES_MODEL
     elif body.doc_type == "progress_note":
         task = "Generate a concise daily PROGRESS NOTE in SOAP style from the documented data only."
         content = await _draft(HOPI_SYSTEM, task, structured, p)
-        ai_generated, model = True, LLM_MODEL
+        ai_generated, model = True, NOTES_MODEL
     elif body.doc_type == "discharge_summary":
         task = (
             "Generate a DISCHARGE SUMMARY draft from the documented data only. Do not invent "
             "treatment given, investigations, or diagnoses."
         )
         content = await _draft(HOPI_SYSTEM, task, structured, p)
-        ai_generated, model = True, LLM_MODEL
+        ai_generated, model = True, NOTES_MODEL
     elif body.doc_type == "cardiovascular_history":
         cardio = e.get("cardio") or {}
         if not cardio.get("presentation"):
@@ -128,7 +128,7 @@ async def generate_document(body: GenerateBody, user: CurrentUser):
                 ecg_txt = f"CLINICIAN-APPROVED ECG INTERPRETATION:\n{read}\n\n"
         task = "Generate a CARDIOVASCULAR HISTORY note from the structured data below."
         content = await _draft(CARDIO_SYSTEM, task, f"{ecg_txt}STRUCTURED DATA:\n{structured}", p)
-        ai_generated, model = True, LLM_MODEL
+        ai_generated, model = True, NOTES_MODEL
     elif body.doc_type == "prescription":
         med_docs = (
             await db.patient_medications.find(

@@ -11,7 +11,7 @@ from app.api.routers.files import _owned_attachment
 from app.clinical.encounter_common import rate_limit
 from app.clinical.redact import redact_all
 from app.core.clock import iso
-from app.core.config import logger
+from app.core.config import VISION_MODELS, logger
 from app.core.database import db
 from app.data import cardio_data
 from app.schemas.request_bodies import EcgAnalyzeBody, EcgReviewBody, EcgStructuredBody
@@ -181,7 +181,7 @@ async def ecg_compare(eid: str, user: CurrentUser):
         f"PREVIOUS ECG ({prev.get('created_at', '')[:16]}):\n{before}\n\n"
         f"CURRENT ECG ({cur.get('created_at', '')[:16]}):\n{now}"
     )
-    raw = await ai_generate(f"{cardio_data.ECG_COMPARE_SYSTEM} {REMOVED_RULE}", prompt)
+    raw = await ai_generate(f"{cardio_data.ECG_COMPARE_SYSTEM} {REMOVED_RULE}", prompt, model=VISION_MODELS["ecg"])
     parsed = parse_json(raw)
     if not isinstance(parsed, dict) or not parsed:
         parsed = {"changes": [], "summary": "Comparison could not be generated reliably."}

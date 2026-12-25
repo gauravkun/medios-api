@@ -15,6 +15,7 @@ from fastapi import HTTPException
 os.environ.setdefault("MONGO_URL", "mongodb://127.0.0.1:27017")
 os.environ.setdefault("DB_NAME", "medios_unit_test")
 
+from app.services import medgemma as M  # noqa: E402
 from app.services import vision as V  # noqa: E402
 from app.services.pages import Document, PageImage  # noqa: E402
 
@@ -39,9 +40,9 @@ def medgemma(monkeypatch):
     monkeypatch.setattr(
         V, "VISION_PROVIDERS", {"prescription": "anthropic", "lab_report": "medgemma", "ecg": "anthropic"}
     )
-    monkeypatch.setattr(V, "MEDGEMMA_BASE_URL", "https://reader.test/v1")
-    monkeypatch.setattr(V, "MEDGEMMA_IMAGE_TOKENS", None)
-    monkeypatch.setattr(V, "_client", httpx.AsyncClient(transport=httpx.MockTransport(serve)))
+    monkeypatch.setattr(M, "MEDGEMMA_BASE_URL", "https://reader.test/v1")
+    monkeypatch.setattr(M, "MEDGEMMA_IMAGE_TOKENS", None)
+    monkeypatch.setattr(M, "_client", httpx.AsyncClient(transport=httpx.MockTransport(serve)))
     return state
 
 
@@ -56,7 +57,7 @@ def test_request_shape(medgemma):
     request = medgemma.requests[0]
     body = json.loads(request.content)
     assert str(request.url) == "https://reader.test/v1/chat/completions"
-    assert body["model"] == V.MEDGEMMA_MODEL and body["temperature"] == 0 and body["max_tokens"] == V.LLM_MAX_TOKENS
+    assert body["model"] == M.MEDGEMMA_MODEL and body["temperature"] == 0 and body["max_tokens"] == M.LLM_MAX_TOKENS
     assert "mm_processor_kwargs" not in body  # servers other than vLLM may reject it
     assert body["messages"] == [
         {"role": "system", "content": "SYSTEM"},
@@ -71,7 +72,7 @@ def test_request_shape(medgemma):
 
 
 def test_image_tokens_are_sent_when_set(medgemma, monkeypatch):
-    monkeypatch.setattr(V, "MEDGEMMA_IMAGE_TOKENS", 1120)
+    monkeypatch.setattr(M, "MEDGEMMA_IMAGE_TOKENS", 1120)
     read()
     assert json.loads(medgemma.requests[0].content)["mm_processor_kwargs"] == {"max_soft_tokens": 1120}
 
@@ -82,12 +83,12 @@ def test_repeated_readings_are_not_forced_to_be_identical(medgemma):
 
 
 def test_api_key_is_a_bearer_token(monkeypatch):
-    monkeypatch.setattr(V, "_client", None)
-    monkeypatch.setattr(V, "MEDGEMMA_API_KEY", "test-key")
-    assert V._get_client().headers["authorization"] == "Bearer test-key"
-    monkeypatch.setattr(V, "_client", None)
-    monkeypatch.setattr(V, "MEDGEMMA_API_KEY", None)
-    assert "authorization" not in V._get_client().headers
+    monkeypatch.setattr(M, "_client", None)
+    monkeypatch.setattr(M, "MEDGEMMA_API_KEY", "test-key")
+    assert M._get_client().headers["authorization"] == "Bearer test-key"
+    monkeypatch.setattr(M, "_client", None)
+    monkeypatch.setattr(M, "MEDGEMMA_API_KEY", None)
+    assert "authorization" not in M._get_client().headers
 
 
 @pytest.mark.parametrize(
@@ -102,13 +103,15 @@ def test_api_key_is_a_bearer_token(monkeypatch):
         httpx.Response(200, json={"choices": [None]}),
         httpx.Response(200, json=answer(None)),
         httpx.Response(200, json=answer('{"results": [', finish="length")),  # cut off: would look like a shorter list
+        httpx.Response(200, json=answer('{"results": []}', finish="abort")),  # vLLM: the server gave up half way
+        httpx.Response(200, json=answer(" \n")),
     ],
 )
 def test_bad_answers_are_502_and_never_logged(medgemma, caplog, response):
     medgemma.handler = lambda request: response
     with caplog.at_level(logging.DEBUG), pytest.raises(HTTPException) as err:
         read()
-    assert (err.value.status_code, err.value.detail) == (502, V.UNAVAILABLE)
+    assert (err.value.status_code, err.value.detail) == (502, M.UNAVAILABLE)
     assert "Synthia" not in caplog.text and "QUJD" not in caplog.text
 
 
@@ -126,8 +129,9 @@ def test_network_errors(medgemma, error, status):
 
 
 # --- provider choice -----------------------------------------------------------------------------------------
-def test_each_task_uses_its_own_provider(medgemma, monkeypatch):
+def test_each_task_uses_its_own_provider_and_model(medgemma, monkeypatch):
     calls = []
+    monkeypatch.setattr(V, "VISION_MODELS", {"prescription": "rx-model", "lab_report": "lab-model", "ecg": "ecg-model"})
 
     async def fake_ai(system, prompt, **kw):
         calls.append((system, prompt, kw))
@@ -136,9 +140,10 @@ def test_each_task_uses_its_own_provider(medgemma, monkeypatch):
     monkeypatch.setattr(V, "ai_generate", fake_ai)
     assert read("prescription") == "from claude" and read("ecg", vary=True) == "from claude"
     # no temperature: the Anthropic SDK no longer takes one and the call would fail
-    assert calls == [("SYSTEM", "PROMPT", {"image_b64": "QUJD"})] * 2 and not medgemma.requests
+    assert calls == [("SYSTEM", "PROMPT", {"image_b64": "QUJD", "model": m}) for m in ("rx-model", "ecg-model")]
+    assert not medgemma.requests
     assert V.reader_for("lab_report") == {"provider": "medgemma", "model": V.MEDGEMMA_MODEL}
-    assert V.reader_for("prescription") == {"provider": "anthropic", "model": V.LLM_MODEL}
+    assert V.reader_for("prescription") == {"provider": "anthropic", "model": "rx-model"}
 
 
 # --- one call per page ---------------------------------------------------------------------------------------

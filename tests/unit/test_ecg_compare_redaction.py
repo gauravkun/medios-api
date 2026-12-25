@@ -81,6 +81,10 @@ def compared(monkeypatch):
     return state
 
 
+def test_two_ecgs_are_compared_by_the_model_that_reads_ecgs(compared):
+    assert compared.call["model"] == ecg.VISION_MODELS["ecg"] != ai.LLM_MODEL
+
+
 def test_the_model_never_sees_who_the_patient_is(compared):
     text = compared.prompt.lower()
     assert [x for x in IDENTIFIERS if x in text] == []

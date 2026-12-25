@@ -6,7 +6,7 @@ from typing import Any, Callable, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from app.core.config import LLM_MODEL
+from app.core.config import NOTES_MODEL
 from app.services.usage import burst_ok, check_and_increment_usage
 
 from . import hub_documents as docs
@@ -35,7 +35,7 @@ class HubDocumentIn(Strict):
 
 
 def build_hub_documents_router(
-    db: Any, get_current_user: Callable, is_admin: Callable, ai_generate: Callable
+    db: Any, get_current_user: Callable, is_admin: Callable, write_note: Callable
 ) -> APIRouter:
     r = APIRouter(prefix="/clinical", tags=["clinical-encounters"])
     engine = HistoryAndChecklistEngine(db)
@@ -81,14 +81,14 @@ def build_hub_documents_router(
             raise HTTPException(429, "Too many documents in a short time. Please wait a moment and retry.")
         await check_and_increment_usage(repo.user, "ai_generation", enforce=False)
         prompt = f"{docs.PROMPTS[body.doc_type]}\n\nDATA:\n{redact(facts, patient)}"
-        text = (await ai_generate(docs.HUB_SYSTEM, prompt)).strip()
+        text = (await write_note(docs.HUB_SYSTEM, prompt)).strip()
         if not text:
             raise HTTPException(502, "The AI service returned no text, please try again")
         # The model call can take minutes; the encounter may have been completed or removed meanwhile.
         enc = await get_enc(repo, eid)
         editable(enc)
         exact = await docs.exact_text(repo, enc, body.doc_type)
-        doc = await docs.save_ai_document(repo, enc, body.doc_type, text, exact, LLM_MODEL)
+        doc = await docs.save_ai_document(repo, enc, body.doc_type, text, exact, NOTES_MODEL)
         await touch(repo, enc, history=False)
         return doc
 

@@ -31,7 +31,7 @@ MIN_SECRET_CHARS = 32
 _PROFILE = re.compile(r"[a-z0-9_-]{1,32}")  # also keeps the profile name from escaping config/profiles/
 _ALIASES = {"prod": "production", "dev": "development"}
 _LOCALHOST_ONLY = r"http://localhost(:\d+)?|http://127\.0\.0\.1(:\d+)?"
-VisionProvider = Literal["anthropic", "medgemma"]
+Provider = Literal["anthropic", "medgemma"]
 MEDGEMMA_IMAGE_TOKENS = (70, 140, 280, 560, 1120)  # the budgets the model was built for
 
 
@@ -60,14 +60,19 @@ class Settings(BaseSettings):
     db_name: str = Field(min_length=1)
 
     anthropic_api_key: Optional[SecretStr] = None  # unset: AI routes answer 503 (ADR-022)
-    llm_model: str = "claude-haiku-5-5"
+    llm_model: str = "claude-haiku-5-5"  # written notes and everything without a model of its own below
     ocr_model: Optional[str] = None  # unset: same as llm_model
     llm_max_tokens: int = Field(8192, ge=1, le=64000)
 
     # Which provider reads each kind of document (ADR-032). MedGemma runs on any OpenAI-compatible server.
-    vision_provider_prescription: VisionProvider = "anthropic"
-    vision_provider_lab_report: VisionProvider = "anthropic"
-    vision_provider_ecg: VisionProvider = "anthropic"
+    vision_provider_prescription: Provider = "anthropic"
+    vision_provider_lab_report: Provider = "anthropic"
+    vision_provider_ecg: Provider = "anthropic"
+    # The Claude model for each kind of document. A misread dose or ST segment costs more than the larger model.
+    vision_model_prescription: str = Field("claude-sonnet-5-6", min_length=1)
+    vision_model_lab_report: Optional[str] = None  # unset: same as llm_model
+    vision_model_ecg: str = Field("claude-sonnet-5-6", min_length=1)
+    notes_provider: Provider = "anthropic"  # who writes the clinical notes; medgemma uses the server below
     medgemma_base_url: Optional[str] = None  # up to and including /v1
     medgemma_api_key: Optional[SecretStr] = None
     medgemma_model: str = Field("google/medgemma-2-E4B-it", min_length=1)
@@ -106,6 +111,7 @@ class Settings(BaseSettings):
         "anthropic_api_key",
         "signed_url_secret",
         "ocr_model",
+        "vision_model_lab_report",
         "medgemma_base_url",
         "medgemma_api_key",
         "medgemma_image_tokens",
@@ -141,10 +147,11 @@ class Settings(BaseSettings):
     def _medgemma_rules(self) -> Settings:
         if self.medgemma_image_tokens not in (None, *MEDGEMMA_IMAGE_TOKENS):
             raise ValueError(f"MEDGEMMA_IMAGE_TOKENS must be one of {MEDGEMMA_IMAGE_TOKENS}")
-        tasks = [name.upper() for name, value in self.vision_providers.items() if value == "medgemma"]
-        if not tasks:
+        providers = {f"VISION_PROVIDER_{task.upper()}": value for task, value in self.vision_providers.items()}
+        providers["NOTES_PROVIDER"] = self.notes_provider
+        used_by = ", ".join(name for name, value in providers.items() if value == "medgemma")
+        if not used_by:
             return self
-        used_by = ", ".join(f"VISION_PROVIDER_{task}" for task in tasks)
         self.medgemma_base_url = (self.medgemma_base_url or "").strip()
         url = urlsplit(self.medgemma_base_url)
         try:
@@ -154,16 +161,29 @@ class Settings(BaseSettings):
         if url.scheme not in ("http", "https") or not url.hostname:
             raise ValueError(f"MEDGEMMA_BASE_URL (http or https) is required because {used_by} is medgemma")
         if self.is_production and url.scheme != "https":
-            raise ValueError("MEDGEMMA_BASE_URL must use https when APP_ENV=production: it carries patient documents")
+            raise ValueError("MEDGEMMA_BASE_URL must use https when APP_ENV=production: it carries patient data")
         return self
 
     @property
-    def vision_providers(self) -> dict[str, VisionProvider]:
+    def vision_providers(self) -> dict[str, Provider]:
         return {
             "prescription": self.vision_provider_prescription,
             "lab_report": self.vision_provider_lab_report,
             "ecg": self.vision_provider_ecg,
         }
+
+    @property
+    def vision_models(self) -> dict[str, str]:
+        """The Claude model per task; not used for a task that MedGemma reads."""
+        return {
+            "prescription": self.vision_model_prescription,
+            "lab_report": self.vision_model_lab_report or self.llm_model,
+            "ecg": self.vision_model_ecg,
+        }
+
+    @property
+    def notes_model(self) -> str:
+        return self.medgemma_model if self.notes_provider == "medgemma" else self.llm_model
 
     @property
     def is_production(self) -> bool:
