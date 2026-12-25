@@ -29,7 +29,7 @@ from app.clinical.knowledge_ingest import make_ocr
 from app.clinical.lab_reports_api import build_lab_reports_router
 from app.clinical.neuro_api import build_neuro_router
 from app.clinical.prescription_api import build_prescription_router
-from app.core.config import ANTHROPIC_API_KEY, OCR_MODEL
+from app.core.config import AI_CONFIGURED, OCR_MODEL
 from app.core.database import db
 from app.core.security import get_current_user, is_admin
 from app.services.ai import ai_generate
@@ -71,7 +71,7 @@ def build_api_router() -> APIRouter:
         is_admin,
         put_object,
         get_object,
-        make_ocr(partial(ai_generate, model=OCR_MODEL)) if ANTHROPIC_API_KEY else None,
+        make_ocr(partial(ai_generate, model=OCR_MODEL)) if AI_CONFIGURED else None,
     )
     api.include_router(knowledge)
     api.include_router(

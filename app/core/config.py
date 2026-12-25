@@ -23,8 +23,14 @@ MONGO_URL = settings.mongo_url.get_secret_value()
 DB_NAME = settings.db_name
 
 # AI provider (ADR-022). Models are env-driven so a weak result can be fixed
-# by switching to a larger model without a code change. ANTHROPIC_API_KEY unset -> AI routes answer 503.
+# by switching to a larger model without a code change. Neither a key nor OIDC -> AI routes answer 503.
 ANTHROPIC_API_KEY = settings.anthropic_api_key.get_secret_value() if settings.anthropic_api_key else None
+ANTHROPIC_OIDC = settings.anthropic_oidc
+AI_CONFIGURED = settings.ai_problem is None
+if AI_CONFIGURED:
+    logger.info("Anthropic sign-in: %s", "API key" if ANTHROPIC_API_KEY else "OIDC")
+else:
+    logger.warning("AI service is not configured: %s", settings.ai_problem)
 LLM_MODEL = settings.llm_model
 OCR_MODEL = settings.effective_ocr_model
 LLM_MAX_TOKENS = settings.llm_max_tokens

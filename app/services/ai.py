@@ -8,7 +8,7 @@ from typing import Any, Optional
 import anthropic
 from fastapi import HTTPException
 
-from app.core.config import ANTHROPIC_API_KEY, LLM_MAX_TOKENS, LLM_MODEL, logger
+from app.core.config import ANTHROPIC_API_KEY, ANTHROPIC_OIDC, LLM_MAX_TOKENS, LLM_MODEL, logger
 
 _client: Optional[anthropic.AsyncAnthropic] = None
 # Enough for a model that thinks first to use all of LLM_MAX_TOKENS. A reading that runs out of time is asked, and
@@ -27,7 +27,7 @@ _MAGIC = (
 
 
 class AIUnavailable(HTTPException):
-    """The service itself failed (no key, no credit, no connection), so the next request would fail as well: a job of
+    """The service itself failed (no key, refused sign-in, no credit, no connection), so the next request would fail as well: a job of
     many pages must stop instead of counting every remaining page as unreadable."""
 
 
@@ -41,12 +41,28 @@ def image_media_type(image_b64: str) -> str:
     raise HTTPException(status_code=400, detail="Image must be PNG, JPEG, GIF or WebP")
 
 
+def _sign_in() -> dict[str, Any]:
+    """Passed explicitly, so the SDK never picks up a profile or token that happens to be on the machine."""
+    if ANTHROPIC_API_KEY:
+        return {"api_key": ANTHROPIC_API_KEY}
+    if ANTHROPIC_OIDC is None:
+        raise AIUnavailable(status_code=503, detail="AI service is not configured")
+    oidc = ANTHROPIC_OIDC
+    return {
+        "credentials": anthropic.WorkloadIdentityCredentials(
+            identity_token_provider=anthropic.IdentityTokenFile(oidc.token_file),
+            federation_rule_id=oidc.federation_rule_id,
+            organization_id=oidc.organization_id,
+            service_account_id=oidc.service_account_id,
+            workspace_id=oidc.workspace_id,
+        )
+    }
+
+
 def _get_client() -> anthropic.AsyncAnthropic:
     global _client
-    if not ANTHROPIC_API_KEY:
-        raise AIUnavailable(status_code=503, detail="AI service is not configured")
     if _client is None:
-        _client = anthropic.AsyncAnthropic(api_key=ANTHROPIC_API_KEY, timeout=TIMEOUT_SECONDS, max_retries=2)
+        _client = anthropic.AsyncAnthropic(**_sign_in(), timeout=TIMEOUT_SECONDS, max_retries=2)
     return _client
 
 
@@ -69,9 +85,9 @@ async def ai_generate(
     }
     try:
         resp = await _get_client().messages.create(**kwargs)
-    except anthropic.APIError as ex:
-        # Log the type only: provider messages can echo prompt text, which may hold clinical content.
-        logger.warning("AI call failed: %s", type(ex).__name__)
+    except anthropic.AnthropicError as ex:  # also a refused OIDC sign-in, which is not an APIError
+        # Type and status only: provider messages can echo prompt text, which may hold clinical content.
+        logger.warning("AI call failed: %s (status %s)", type(ex).__name__, getattr(ex, "status_code", None))
         about_the_request = isinstance(ex, anthropic.APIStatusError) and ex.status_code in _ABOUT_THE_REQUEST
         error = HTTPException if about_the_request else AIUnavailable
         raise error(status_code=502, detail="AI service unavailable, please try again") from ex
