@@ -181,6 +181,8 @@ def _docx_pages(data: bytes) -> List[Dict[str, Any]]:
 
 
 async def extract(ext: str, data: bytes, ocr: Optional[Callable] = None) -> Dict[str, Any]:
+    from app.services.ai import AIUnavailable  # not at the top: the process that opens a PDF imports this module
+
     if ext == ".pdf":
         try:
             pages = await isolated(_slots, EXTRACT_SECONDS, _pdf_pages, data)
@@ -190,13 +192,14 @@ async def extract(ext: str, data: bytes, ocr: Optional[Callable] = None) -> Dict
         pages = _docx_pages(data)
     else:
         pages = _text_pages(data.decode("utf-8"))
-    ocr_pages, ocr_failed = [], []
+    ocr_pages, ocr_failed, asked = [], [], 0
     for p in pages:
         if p.get("png") is None:
             continue
-        if ocr is None or len(ocr_pages) >= OCR_MAX_PAGES:
+        if ocr is None or asked >= OCR_MAX_PAGES:
             ocr_failed.append(p["page"])
         else:
+            asked += 1  # blank and unreadable pages are paid for too
             try:
                 txt = (await ocr(base64.b64encode(p["png"]).decode())).strip()
                 if txt and txt.upper() != "[NO TEXT]":
@@ -205,6 +208,8 @@ async def extract(ext: str, data: bytes, ocr: Optional[Callable] = None) -> Dict
                     ocr_pages.append(p["page"])
                 else:
                     ocr_failed.append(p["page"])
+            except AIUnavailable as ex:  # every later page would fail too, and the document would look finished
+                raise IngestError(f"Reading stopped at scanned page {p['page']}: {ex.detail}") from ex
             except Exception:
                 ocr_failed.append(p["page"])
         p["png"] = None

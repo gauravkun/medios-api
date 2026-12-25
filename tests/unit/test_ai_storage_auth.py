@@ -70,6 +70,7 @@ def test_missing_key_is_503_not_500(monkeypatch):
         with pytest.raises(HTTPException) as e:
             await mod.ai_generate("sys", "hi")
         assert e.value.status_code == 503 and e.value.detail == "AI service is not configured"
+        assert isinstance(e.value, mod.AIUnavailable)
 
     asyncio.run(go())
 
@@ -110,13 +111,45 @@ def test_provider_error_becomes_502_without_provider_text(ai):
     asyncio.run(go())
 
 
+def failed(status: int) -> anthropic.APIStatusError:
+    response = httpx.Response(status, request=httpx.Request("POST", "http://x"))
+    return anthropic.APIStatusError("patient John Doe", response=response, body=None)
+
+
+@pytest.mark.parametrize(
+    ("error", "stops"),
+    [
+        (anthropic.APIConnectionError(request=httpx.Request("POST", "http://x")), True),
+        *((failed(status), True) for status in (401, 402, 403, 404, 429, 500, 529)),
+        *((failed(status), False) for status in (400, 413, 422)),  # about this request: the next one can succeed
+    ],
+)
+def test_a_service_failure_is_told_apart_from_a_bad_request(ai, error, stops):
+    """A job of many pages stops on the first kind and goes on after the second. The doctor sees the same message."""
+    mod, msgs = ai
+    msgs.error = error
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(mod.ai_generate("s", "p"))
+    assert isinstance(e.value, mod.AIUnavailable) is stops
+    assert (e.value.status_code, e.value.detail) == (502, "AI service unavailable, please try again")
+
+
+def test_a_reading_has_time_to_use_all_its_tokens(monkeypatch):
+    """At 90 s a long Sonnet reading was given up on, then asked and paid for twice more."""
+    from app.services import ai as mod
+
+    monkeypatch.setattr(mod, "ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setattr(mod, "_client", None)
+    assert mod._get_client().timeout == 180
+
+
 @pytest.mark.parametrize("reason", ["max_tokens", "refusal", "model_context_window_exceeded"])
 def test_a_cut_off_or_refused_answer_is_never_returned_as_complete(ai, reason):
     mod, msgs = ai
     msgs.stop_reason = reason
     with pytest.raises(HTTPException) as e:
         asyncio.run(mod.ai_generate("s", "p"))
-    assert e.value.status_code == 502
+    assert e.value.status_code == 502 and not isinstance(e.value, mod.AIUnavailable)
 
 
 def test_ocr_uses_the_injected_generator():
